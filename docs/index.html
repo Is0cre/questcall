@@ -183,11 +183,29 @@
         </div>
         <p class="section-lead">Skip router port-forwarding and UPnP headaches. Highlight any online handheld friend and press <strong>Y</strong> to bind a local encrypted TCP + UDP tunnel at <code>127.0.0.1:55435</code>.</p>
 
-        <pre class="netplay-diagram" aria-label="RetroArch Netplay over Yggdrasil mesh architecture diagram">[ Handheld A · RetroArch ] ──▶ 127.0.0.1:55435 (TCP+UDP)
-                                      │
-                       Encrypted Yggdrasil Mesh (Ed25519)
-                                      │
-[ Handheld B · RetroArch ] ◀── 127.0.0.1:55435 (Auto-Forward)</pre>
+        <div class="netplay-stage">
+          <div class="netplay-stage-bar">
+            <div class="stage-status-group">
+              <span id="netplayPhaseLabel" class="stage-phase">PHASE 1/3 · KID A SPEAKS &amp; INVITES</span>
+              <span class="stage-tunnel-pill" id="netplayTunnelPill">127.0.0.1:55435 · TCP+UDP</span>
+            </div>
+            <div class="stage-controls">
+              <button id="netplayToggleBtn" class="stage-btn" type="button" aria-pressed="false">[PAUSE]</button>
+              <button id="netplayReplayBtn" class="stage-btn" type="button">[REPLAY]</button>
+            </div>
+          </div>
+
+          <div class="netplay-canvas-wrap">
+            <canvas id="netplayCanvas" width="900" height="310" role="img" aria-label="Animated 16-bit diagram showing Kid A speaking Let's play! and sending encrypted VOICE, INVITE, and NETPLAY packets across the Yggdrasil Ed25519 mesh to Kid B, linking RetroArch Netplay on 127.0.0.1:55435"></canvas>
+            <div class="scanlines" aria-hidden="true"></div>
+          </div>
+
+          <div id="netplaySteps" class="netplay-steps-bar" aria-label="Animation phases">
+            <button class="np-step active" type="button" data-np-step="1">[1] KID A SPEAKS &amp; INVITES</button>
+            <button class="np-step" type="button" data-np-step="2">[2] YGGDRASIL MESH PACKETS</button>
+            <button class="np-step" type="button" data-np-step="3">[3] KID B RECEIVES &amp; LINKS</button>
+          </div>
+        </div>
 
         <div class="controls-grid">
           <div class="ctrl-item"><kbd>D-PAD ◀ ▶</kbd><span>Select Contact</span></div>

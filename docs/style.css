@@ -285,13 +285,17 @@ body {
   letter-spacing: 0.08em;
 }
 
-h1 {
-  margin: 0;
-  font-size: clamp(28px, 4.5vw, 44px);
-  letter-spacing: 0.12em;
-  color: var(--amber);
-  text-shadow: 3px 3px 0 #050811;
-  line-height: 1.1;
+.hero-logo-heading {
+  margin: 2px 0 6px;
+  line-height: 0;
+}
+
+.hero-logo {
+  display: block;
+  width: 100%;
+  max-width: 390px;
+  height: auto;
+  filter: drop-shadow(0 4px 12px rgba(56, 189, 248, 0.16));
 }
 
 .tagline {

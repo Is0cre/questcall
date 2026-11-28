@@ -44,53 +44,72 @@
           <div class="scanlines" aria-hidden="true"></div>
 
           <div class="viewport-content">
-            <div class="hero-title-row">
-              <img class="cover-icon" src="assets/cover.png" width="84" height="84" alt="QuestCall pixel walkie-talkie emblem">
-              <div class="title-plaque">
-                <div class="domain-chip">QUESTCALL.ONLINE · OPEN SOURCE (GPL-3.0)</div>
-                <h1>QUESTCALL</h1>
-                <p class="tagline">Zero-config P2P walkie-talkie, encrypted Yggdrasil mesh &amp; RetroArch Netplay tunnel for Linux handhelds.</p>
-                <div class="eq-strip" id="heroEq" aria-hidden="true">
-                  <span></span><span></span><span></span><span></span><span></span><span></span>
-                  <span></span><span></span><span></span><span></span><span></span><span></span>
+            <div class="hero-left">
+              <div class="hero-title-row">
+                <img class="cover-icon" src="assets/cover.png" width="84" height="84" alt="QuestCall pixel walkie-talkie emblem">
+                <div class="title-plaque">
+                  <div class="domain-chip">QUESTCALL.ONLINE · OPEN SOURCE (GPL-3.0)</div>
+                  <h1>QUESTCALL</h1>
+                  <p class="tagline">Zero-config P2P walkie-talkie, encrypted Yggdrasil mesh &amp; RetroArch Netplay tunnel for Linux handhelds.</p>
+                  <div class="eq-strip" id="heroEq" aria-hidden="true">
+                    <span></span><span></span><span></span><span></span><span></span><span></span>
+                    <span></span><span></span><span></span><span></span><span></span><span></span>
+                  </div>
                 </div>
+              </div>
+
+              <div class="title-menu-box rpg-box">
+                <div class="menu-header">
+                  <span>SELECT QUEST</span>
+                  <span class="menu-hint">NO ADS · NO ACCOUNTS · ZERO BLOAT</span>
+                </div>
+                <nav id="titleMenu" class="title-menu" role="menu" aria-label="Main title menu">
+                  <a class="menu-item active" role="menuitem" data-index="0" href="#download">
+                    <span class="cursor" aria-hidden="true">[▶]</span>
+                    <span class="label">DOWNLOAD FOR PORTMASTER</span>
+                    <span class="meta">v0.1.0 RTR</span>
+                  </a>
+                  <a class="menu-item" role="menuitem" data-index="1" href="#setup">
+                    <span class="cursor" aria-hidden="true">[ ]</span>
+                    <span class="label">HOW IT WORKS (3-STEP QR SETUP)</span>
+                    <span class="meta">:8080 WIZARD</span>
+                  </a>
+                  <a class="menu-item" role="menuitem" data-index="2" href="#netplay">
+                    <span class="cursor" aria-hidden="true">[ ]</span>
+                    <span class="label">RETROARCH NETPLAY TUNNEL</span>
+                    <span class="meta">127.0.0.1:55435</span>
+                  </a>
+                  <a class="menu-item" role="menuitem" data-index="3" href="#support">
+                    <span class="cursor" aria-hidden="true">[ ]</span>
+                    <span class="label">SUPPORT / DONATE</span>
+                    <span class="meta">SPONSORS</span>
+                  </a>
+                </nav>
               </div>
             </div>
 
-            <div class="title-menu-box rpg-box">
-              <div class="menu-header">
-                <span>SELECT QUEST</span>
-                <span class="menu-hint">NO ADS · NO ACCOUNTS · ZERO BLOAT</span>
+            <aside class="hero-portrait-card rpg-box" aria-label="Hero character card: Mira">
+              <div class="portrait-head">
+                <span class="portrait-tag">HERO · SIGNAL KEEPER</span>
+                <span class="portrait-lv">LV.16</span>
               </div>
-              <nav id="titleMenu" class="title-menu" role="menu" aria-label="Main title menu">
-                <a class="menu-item active" role="menuitem" data-index="0" href="#download">
-                  <span class="cursor" aria-hidden="true">[▶]</span>
-                  <span class="label">DOWNLOAD FOR PORTMASTER</span>
-                  <span class="meta">v0.1.0 RTR</span>
-                </a>
-                <a class="menu-item" role="menuitem" data-index="1" href="#setup">
-                  <span class="cursor" aria-hidden="true">[ ]</span>
-                  <span class="label">HOW IT WORKS (3-STEP QR SETUP)</span>
-                  <span class="meta">:8080 WIZARD</span>
-                </a>
-                <a class="menu-item" role="menuitem" data-index="2" href="#netplay">
-                  <span class="cursor" aria-hidden="true">[ ]</span>
-                  <span class="label">RETROARCH NETPLAY TUNNEL</span>
-                  <span class="meta">127.0.0.1:55435</span>
-                </a>
-                <a class="menu-item" role="menuitem" data-index="3" href="#support">
-                  <span class="cursor" aria-hidden="true">[ ]</span>
-                  <span class="label">SUPPORT / DONATE</span>
-                  <span class="meta">SPONSORS</span>
-                </a>
-              </nav>
-            </div>
+              <div class="portrait-frame">
+                <img class="mira-portrait" src="assets/mira-hero.png" width="600" height="540" alt="Mira 16-bit pixel-art hero holding the glowing QuestCall communication crystal">
+              </div>
+              <div class="portrait-nameplate">
+                <div>
+                  <div class="hero-name">MIRA</div>
+                  <div class="hero-role">CRYSTAL MESH LINK</div>
+                </div>
+                <span class="portrait-online"><i class="led led-green" aria-hidden="true"></i>ONLINE</span>
+              </div>
+            </aside>
           </div>
 
           <div class="prompt-strip">
-            <span>D-PAD / ↑↓ / W S : MOVE</span>
-            <span>ENTER / SPACE / A : SELECT</span>
-            <span>M : SOUND</span>
+            <span>D-PAD / WS: MOVE</span>
+            <span>ENTER / SPACE / A: SELECT</span>
+            <span>M: SOUND</span>
           </div>
         </div>
       </section>

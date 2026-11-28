@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QuestCall — 16-Bit P2P Walkie-Talkie &amp; Netplay Bridge for Linux Handhelds</title>
+  <meta name="description" content="Zero-config peer-to-peer walkie-talkie, encrypted Yggdrasil mesh, RetroArch Netplay tunnel, and Telegram relay for Linux gaming handhelds (ROCKNIX, ArkOS, muOS, KNULLI, AmberELEC).">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230b1020'/%3E%3Crect x='2' y='4' width='12' height='10' rx='2' fill='%23182342' stroke='%2310b981'/%3E%3Crect x='11' y='1' width='2' height='3' fill='%23f59e0b'/%3E%3Crect x='4' y='6' width='2' height='4' fill='%2310b981'/%3E%3Crect x='7' y='5' width='2' height='5' fill='%23f59e0b'/%3E%3Crect x='10' y='7' width='2' height='3' fill='%2310b981'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="sky-bg" aria-hidden="true"></div>
+
+  <div class="console-shell">
+    <header class="hud-bar" aria-label="Console status bar">
+      <div class="hud-left">
+        <span class="led led-green" aria-hidden="true"></span>
+        <span class="hud-brand">QUESTCALL</span>
+        <span class="hud-status">P2P MESH + LAN + NETPLAY READY</span>
+      </div>
+      <div class="hud-right">
+        <button id="soundToggle" class="hud-btn" type="button" aria-pressed="false" title="Toggle 8-bit menu chimes (Shortcut: M)">[SOUND: OFF]</button>
+        <span class="cart-tag">v0.1.0 · aarch64</span>
+      </div>
+    </header>
+
+    <main>
+      <!-- Hero Handheld Screen -->
+      <section id="title-screen" class="handheld-frame" aria-label="QuestCall handheld title screen">
+        <div class="bezel-top">
+          <div class="speaker-vents" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span>
+          </div>
+          <span class="bezel-label">PORTABLE MESH COMMUNICATOR</span>
+          <div class="bezel-leds" aria-hidden="true">
+            <span class="led-label"><i class="led led-amber"></i>WIFI</span>
+            <span class="led-label"><i class="led led-green"></i>PWR</span>
+          </div>
+        </div>
+
+        <div class="crt-viewport">
+          <img class="hero-art" src="assets/hero.png" width="960" height="540" alt="Pixel-art hero holding a glowing communication crystal under a starry night sky">
+          <div class="hero-scrim" aria-hidden="true"></div>
+          <div class="scanlines" aria-hidden="true"></div>
+
+          <div class="viewport-content">
+            <div class="hero-title-row">
+              <img class="cover-icon" src="assets/cover.png" width="84" height="84" alt="QuestCall pixel walkie-talkie emblem">
+              <div class="title-plaque">
+                <div class="domain-chip">QUESTCALL.ONLINE · OPEN SOURCE (GPL-3.0)</div>
+                <h1>QUESTCALL</h1>
+                <p class="tagline">Zero-config P2P walkie-talkie, encrypted Yggdrasil mesh &amp; RetroArch Netplay tunnel for Linux handhelds.</p>
+                <div class="eq-strip" id="heroEq" aria-hidden="true">
+                  <span></span><span></span><span></span><span></span><span></span><span></span>
+                  <span></span><span></span><span></span><span></span><span></span><span></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="title-menu-box rpg-box">
+              <div class="menu-header">
+                <span>SELECT QUEST</span>
+                <span class="menu-hint">NO ADS · NO ACCOUNTS · ZERO BLOAT</span>
+              </div>
+              <nav id="titleMenu" class="title-menu" role="menu" aria-label="Main title menu">
+                <a class="menu-item active" role="menuitem" data-index="0" href="#download">
+                  <span class="cursor" aria-hidden="true">[▶]</span>
+                  <span class="label">DOWNLOAD FOR PORTMASTER</span>
+                  <span class="meta">v0.1.0 RTR</span>
+                </a>
+                <a class="menu-item" role="menuitem" data-index="1" href="#setup">
+                  <span class="cursor" aria-hidden="true">[ ]</span>
+                  <span class="label">HOW IT WORKS (3-STEP QR SETUP)</span>
+                  <span class="meta">:8080 WIZARD</span>
+                </a>
+                <a class="menu-item" role="menuitem" data-index="2" href="#netplay">
+                  <span class="cursor" aria-hidden="true">[ ]</span>
+                  <span class="label">RETROARCH NETPLAY TUNNEL</span>
+                  <span class="meta">127.0.0.1:55435</span>
+                </a>
+                <a class="menu-item" role="menuitem" data-index="3" href="#support">
+                  <span class="cursor" aria-hidden="true">[ ]</span>
+                  <span class="label">SUPPORT / DONATE</span>
+                  <span class="meta">SPONSORS</span>
+                </a>
+              </nav>
+            </div>
+          </div>
+
+          <div class="prompt-strip">
+            <span>D-PAD / ↑↓ / W S : MOVE</span>
+            <span>ENTER / SPACE / A : SELECT</span>
+            <span>M : SOUND</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Interactive 3-Step QR Setup Preview -->
+      <section id="setup" class="section-card rpg-box">
+        <div class="section-head">
+          <span class="quest-badge">QUEST 01</span>
+          <h2>HOW IT WORKS · 3-STEP QR SETUP</h2>
+        </div>
+        <p class="section-lead">On first boot—or anytime you press <strong>SELECT</strong>—QuestCall generates a local setup QR code. Scan it from any phone on the same Wi-Fi to configure everything in seconds.</p>
+
+        <div id="setupTabs" class="step-tabs" role="tablist" aria-label="Setup steps">
+          <button class="step-tab active" role="tab" aria-selected="true" data-step="1" type="button">[1] SCAN QR CODE</button>
+          <button class="step-tab" role="tab" aria-selected="false" data-step="2" type="button">[2] PAIR &amp; TELEGRAM</button>
+          <button class="step-tab" role="tab" aria-selected="false" data-step="3" type="button">[3] TALK &amp; PLAY</button>
+        </div>
+
+        <div class="step-stage">
+          <div class="step-panel active" data-step-panel="1" role="tabpanel">
+            <div class="step-grid">
+              <div class="screen-shot-wrap">
+                <img src="assets/setup-preview.png" width="1280" height="720" alt="QuestCall handheld Admin Setup screen displaying QR code, 4-digit Wi-Fi PIN 4821, and full Yggdrasil IPv6">
+              </div>
+              <div class="rpg-dialog">
+                <h3>STEP 1 · SCAN ON-SCREEN QR</h3>
+                <ul>
+                  <li>Launches an embedded mobile-friendly HTTP page on <code>http://&lt;device-ip&gt;:8080</code>—zero internet cloud required.</li>
+                  <li>Displays the device's 4-digit <strong>Wi-Fi Friend Pair PIN</strong> and full deterministic <code>0200::/7</code> <strong>Yggdrasil Mesh IPv6</strong>.</li>
+                  <li>Set the player's display name and choose from 6 built-in 16-bit pixel avatars.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <div class="step-panel" data-step-panel="2" role="tabpanel" hidden>
+            <div class="step-grid">
+              <div class="mock-phone-card">
+                <div class="phone-head">ADMIN SETUP · :8080</div>
+                <div class="phone-block">
+                  <span class="p-label">1. DEVICE PROFILE</span>
+                  <div class="p-row"><span>Display Name: Alex</span><span class="pill-ok">SAVED</span></div>
+                </div>
+                <div class="phone-block">
+                  <span class="p-label">2. TELEGRAM LINK (OPTIONAL)</span>
+                  <div class="p-row"><span>@BotFather Token + Listen for /start</span><span class="pill-ok">AUTO CHAT_ID</span></div>
+                </div>
+                <div class="phone-block">
+                  <span class="p-label">3. PAIR A FRIEND'S HANDHELD</span>
+                  <div class="p-row"><span>Same Wi-Fi PIN: 4821</span><span class="pill-amber">DISCOVERED</span></div>
+                  <div class="p-code">questcall://pair/7f12abcd...</div>
+                  <div class="p-actions"><span>[Copy]</span><span class="pill-teal">[Share]</span></div>
+                </div>
+              </div>
+              <div class="rpg-dialog">
+                <h3>STEP 2 · PAIR FRIENDS &amp; FAMILY</h3>
+                <ul>
+                  <li><strong>Same Wi-Fi:</strong> Nearby handhelds auto-appear via UDP multicast (<code>239.255.77.77:55436</code>)—enter the 4-digit PIN to pair bilaterally.</li>
+                  <li><strong>Across the Internet:</strong> Tap <strong>Share</strong> to send your <code>questcall://pair/...</code> invite link anywhere.</li>
+                  <li><strong>Family Relay:</strong> Paste a Telegram <code>@BotFather</code> token, click <em>Listen for /start</em>, and auto-capture parent/family <code>chat_id</code>s.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <div class="step-panel" data-step-panel="3" role="tabpanel" hidden>
+            <div class="step-grid">
+              <div class="screen-shot-wrap">
+                <img src="assets/screenshot.png" width="1280" height="720" alt="QuestCall main HUD showing pixel avatars, LAN badge, unread badges, and RetroArch Netplay tunnel ready banner">
+              </div>
+              <div class="rpg-dialog">
+                <h3>STEP 3 · PUSH-TO-TALK &amp; NETPLAY</h3>
+                <ul>
+                  <li>Uncluttered HUD keeps upper artwork clear while showing avatars, unread badges, and live <code>LAN</code> / <code>MESH</code> presence.</li>
+                  <li>Hold <strong>A</strong> for live PCM equalizer push-to-talk over encrypted Yggdrasil, or fall back to an atomic offline queue + Telegram relay.</li>
+                  <li>Press <strong>B</strong> to play incoming voice notes or <strong>Y</strong> to open a local RetroArch Netplay tunnel.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RetroArch Netplay Tunnel & Controls -->
+      <section id="netplay" class="section-card rpg-box">
+        <div class="section-head">
+          <span class="quest-badge">QUEST 02</span>
+          <h2>RETROARCH NETPLAY TUNNEL</h2>
+        </div>
+        <p class="section-lead">Skip router port-forwarding and UPnP headaches. Highlight any online handheld friend and press <strong>Y</strong> to bind a local encrypted TCP + UDP tunnel at <code>127.0.0.1:55435</code>.</p>
+
+        <pre class="netplay-diagram" aria-label="RetroArch Netplay over Yggdrasil mesh architecture diagram">[ Handheld A · RetroArch ] ──▶ 127.0.0.1:55435 (TCP+UDP)
+                                      │
+                       Encrypted Yggdrasil Mesh (Ed25519)
+                                      │
+[ Handheld B · RetroArch ] ◀── 127.0.0.1:55435 (Auto-Forward)</pre>
+
+        <div class="controls-grid">
+          <div class="ctrl-item"><kbd>D-PAD ◀ ▶</kbd><span>Select Contact</span></div>
+          <div class="ctrl-item"><kbd>HOLD A</kbd><span>Push-to-Talk Voice</span></div>
+          <div class="ctrl-item"><kbd>PRESS B</kbd><span>Play Latest Voice Clip</span></div>
+          <div class="ctrl-item"><kbd>PRESS Y</kbd><span>Toggle Netplay Tunnel</span></div>
+          <div class="ctrl-item"><kbd>SELECT</kbd><span>Open / Close QR Admin Setup</span></div>
+          <div class="ctrl-item"><kbd>SEL + START</kbd><span>Exit QuestCall</span></div>
+        </div>
+      </section>
+
+      <!-- Supported Devices & CFWs -->
+      <section id="devices" class="section-card rpg-box">
+        <div class="section-head">
+          <span class="quest-badge">COMPATIBILITY</span>
+          <h2>SUPPORTED HANDHELDS &amp; LINUX CFW</h2>
+        </div>
+        <p class="section-lead">Compiled as a single static <code>aarch64</code> binary (<code>CGO_ENABLED=0</code>) with direct Wayland (<code>wl_shm</code>), framebuffer (<code>/dev/fb0</code>), and <code>evdev</code> gamepad input—automatically scaling between <code>1280x720</code> and <code>640x480</code>.</p>
+
+        <div class="badge-row" aria-label="Supported custom firmware">
+          <span class="hw-badge os">ROCKNIX</span>
+          <span class="hw-badge os">ArkOS</span>
+          <span class="hw-badge os">muOS</span>
+          <span class="hw-badge os">KNULLI</span>
+          <span class="hw-badge os">AmberELEC</span>
+        </div>
+
+        <div class="badge-row" aria-label="Supported resolutions and handhelds">
+          <span class="hw-badge res">1280x720 (16:9)</span>
+          <span class="hw-badge res">640x480 (4:3)</span>
+          <span class="hw-badge">Powkiddy X55</span>
+          <span class="hw-badge">Powkiddy RGB30</span>
+          <span class="hw-badge">Anbernic RG35XX Series</span>
+          <span class="hw-badge">R36S</span>
+          <span class="hw-badge">Trimui Smart Pro</span>
+        </div>
+      </section>
+
+      <!-- Download & Support / Donate -->
+      <section class="split-grid">
+        <article id="download" class="section-card rpg-box">
+          <div class="section-head">
+            <span class="quest-badge">CARTRIDGE</span>
+            <h2>DOWNLOAD PORTMASTER RTR</h2>
+          </div>
+          <p>Drop-in <strong>Ready-to-Run</strong> PortMaster archive for <code>aarch64</code> handhelds (3.8 MB static Go binary, zero external runtime dependencies).</p>
+          <div class="cta-stack">
+            <a class="rpg-btn primary" href="https://github.com/Is0cre/questcall/releases/download/v0.1.0/questcall-portmaster-rtr.zip">
+              ▶ DOWNLOAD questcall-portmaster-rtr.zip (v0.1.0)
+            </a>
+            <div class="link-row">
+              <a class="rpg-btn" href="https://github.com/Is0cre/questcall/releases">ALL RELEASES</a>
+              <a class="rpg-btn" href="https://github.com/Is0cre/questcall">SOURCE ON GITHUB</a>
+            </div>
+          </div>
+        </article>
+
+        <article id="support" class="section-card rpg-box">
+          <div class="section-head">
+            <span class="quest-badge amber">SPONSORS</span>
+            <h2>SUPPORT / DONATE</h2>
+          </div>
+          <p>QuestCall is free, GPL-3.0 open-source software with zero ads, zero telemetry, and zero subscriptions. If it powers fun handheld sessions at home, consider fueling development:</p>
+          <div class="cta-stack">
+            <a class="rpg-btn amber-btn" href="https://github.com/sponsors/Is0cre">
+              ♥ SPONSOR ON GITHUB (Is0cre)
+            </a>
+            <p class="small-note">Contributions support hardware testing across ROCKNIX, muOS, ArkOS, KNULLI, and AmberELEC devices.</p>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <span>QuestCall · <a href="https://questcall.online">questcall.online</a></span>
+      <span><a href="https://github.com/Is0cre/questcall/blob/main/LICENSE">GPL-3.0 License</a></span>
+      <span><a href="https://github.com/Is0cre/questcall">GitHub</a></span>
+      <span>Zero Cookies · Zero Trackers · 100% Static</span>
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

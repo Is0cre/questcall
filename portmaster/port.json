@@ -9,9 +9,9 @@
   "attr": {
     "title": "QuestCall",
     "porter": "questcall.online",
-    "desc": "Kid-safe walkie-talkie and peer-to-peer RetroArch Netplay messenger for Linux handhelds. Combines embedded Yggdrasil mesh networking, automatic LAN discovery, encrypted P2P voice notes, RetroArch Netplay tunneling (127.0.0.1:55435), Telegram Bot relay fallback, and a zero-friction QR-code Admin Setup interface.",
+    "desc": "QuestCall v0.2.0 — Kid-safe walkie-talkie and peer-to-peer RetroArch Netplay messenger for Linux handhelds. Combines embedded Yggdrasil mesh networking, automatic LAN discovery, encrypted P2P voice notes with a per-contact 10-clip bounded cache, opt-in direct Group Voice Channel, RetroArch Netplay tunneling (127.0.0.1:55435), Telegram Bot relay fallback, and an on-demand QR-code Admin Setup interface.",
     "desc_md": null,
-    "inst": "Launch QuestCall from Ports and scan the on-screen QR code with a phone browser (http://<device-ip>:8080) to set your child's profile, link family members via Telegram @BotFather (auto-detecting chat_id via /start), and pair friends' handhelds via 4-digit Wi-Fi PIN or questcall://pair links. Controls: Left/Right = Select, Hold A = Talk, B = Play, Y = RetroArch Netplay Tunnel, Select = QR Setup, Select+Start = Quit.",
+    "inst": "Launch QuestCall from Ports and scan the on-screen QR code with a phone browser (http://<device-ip>:8080) to configure your profile, link family via Telegram @BotFather, pair friends via 4-digit Wi-Fi PIN or questcall://pair links, and optionally enable the Group Voice Channel. Controls: Left/Right = Select, LB/RB = Browse 10 cached clips, Hold A = Talk, B = Play, Y = RetroArch Netplay Tunnel, Select = QR Setup, Select+Start = Quit.",
     "inst_md": null,
     "genres": [
       "other"

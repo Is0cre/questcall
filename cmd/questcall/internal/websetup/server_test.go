@@ -15,14 +15,17 @@ import (
 )
 
 type fakeMesh struct {
-	pub       string
-	ipv6      string
-	pin       string
-	name      string
-	avatar    string
-	nearby    []mesh.NearbyPeer
-	addedURIs []string
-	pinged    []string
+	pub          string
+	ipv6         string
+	pin          string
+	name         string
+	avatar       string
+	broadcastLAN bool
+	groupEnabled bool
+	groupMembers []string
+	nearby       []mesh.NearbyPeer
+	addedURIs    []string
+	pinged       []string
 }
 
 func (f *fakeMesh) PublicKeyHex() string                 { return f.pub }
@@ -35,6 +38,11 @@ func (f *fakeMesh) AddPeerURI(uri string) error          { f.addedURIs = append(
 func (f *fakeMesh) PingPeer(pubHex string) error         { f.pinged = append(f.pinged, pubHex); return nil }
 func (f *fakeMesh) PeerPresence(pubHex string) mesh.Presence { return mesh.PresenceLAN }
 func (f *fakeMesh) UpdateProfile(name, avatar string)    { f.name, f.avatar = name, avatar }
+func (f *fakeMesh) SetBroadcastLANName(enabled bool)     { f.broadcastLAN = enabled }
+func (f *fakeMesh) SetGroupConfig(enabled bool, memberKeys []string) {
+	f.groupEnabled = enabled
+	f.groupMembers = append([]string(nil), memberKeys...)
+}
 
 func TestWebSetupWizardEndpoints(t *testing.T) {
 	// Mock Telegram API
@@ -160,11 +168,43 @@ func TestWebSetupWizardEndpoints(t *testing.T) {
 		t.Fatalf("/api/nearby = %+v, want Leo on web_port=%d", nbPayload.Nearby, friendPort)
 	}
 
-	// 2. Profile update
-	postJSON(t, appHTTP.URL+"/api/profile", `{"profile_name":"Mira","profile_avatar":"preset:dragon"}`, 200)
+	// 2. Profile update (with opt-in BroadcastLANName + activity tracking)
+	postJSON(t, appHTTP.URL+"/api/profile", `{"profile_name":"Mira","profile_avatar":"preset:dragon","broadcast_lan_name":true}`, 200)
 	if myMesh.name != "Mira" || myMesh.avatar != "preset:dragon" {
 		t.Fatalf("mesh profile not updated: %+v", myMesh)
 	}
+	reloadedCfg, err := config.LoadConfig(filepath.Join(dir, "config.json"))
+	if err != nil || !reloadedCfg.BroadcastLANName {
+		t.Fatalf("expected broadcast_lan_name=true saved, got %+v (err=%v)", reloadedCfg, err)
+	}
+	if srv.LastActivity().IsZero() {
+		t.Fatal("expected LastActivity to be updated after HTTP requests")
+	}
+
+	// Verify Server.Start -> Close -> Start restartability on ephemeral port
+	restartSrv, err := NewServer(Options{ListenAddr: "127.0.0.1:0", Config: config.DefaultConfig()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restartSrv.IsRunning() {
+		t.Fatal("expected new server not running before Start")
+	}
+	if _, err := restartSrv.Start(); err != nil {
+		t.Fatalf("Start 1: %v", err)
+	}
+	if !restartSrv.IsRunning() {
+		t.Fatal("expected IsRunning after Start 1")
+	}
+	if err := restartSrv.Close(); err != nil {
+		t.Fatalf("Close 1: %v", err)
+	}
+	if restartSrv.IsRunning() {
+		t.Fatal("expected !IsRunning after Close 1")
+	}
+	if _, err := restartSrv.Start(); err != nil {
+		t.Fatalf("Start 2 after Close: %v", err)
+	}
+	_ = restartSrv.Close()
 
 	// 3. Test-bot valid + invalid
 	postJSON(t, appHTTP.URL+"/api/test-bot", `{"bot_token":"BAD_TOKEN"}`, 502)
@@ -195,6 +235,65 @@ func TestWebSetupWizardEndpoints(t *testing.T) {
 	}
 	if len(contacts) != 3 || updatedCount < 4 {
 		t.Fatalf("expected 3 saved contacts and >=4 callbacks, got %d contacts, %d updates", len(contacts), updatedCount)
+	}
+
+	// 7. GET /api/config returns defaults without leaking bot_token
+	cfgGetResp, err := http.Get(appHTTP.URL + "/api/config")
+	if err != nil {
+		t.Fatalf("GET /api/config: %v", err)
+	}
+	var cfgBuf bytes.Buffer
+	_, _ = cfgBuf.ReadFrom(cfgGetResp.Body)
+	cfgGetResp.Body.Close()
+	if cfgGetResp.StatusCode != 200 {
+		t.Fatalf("GET /api/config status=%d", cfgGetResp.StatusCode)
+	}
+	if strings.Contains(cfgBuf.String(), "GOOD_TOKEN") || strings.Contains(cfgBuf.String(), `"bot_token"`) {
+		t.Fatalf("/api/config leaked bot token: %s", cfgBuf.String())
+	}
+	var cfgPayload struct {
+		GroupChatEnabled bool     `json:"group_chat_enabled"`
+		GroupMembers     []string `json:"group_members"`
+	}
+	if err := json.Unmarshal(cfgBuf.Bytes(), &cfgPayload); err != nil {
+		t.Fatal(err)
+	}
+	if cfgPayload.GroupChatEnabled || len(cfgPayload.GroupMembers) != 0 {
+		t.Fatalf("expected default group chat off and empty members, got %+v", cfgPayload)
+	}
+
+	// 8. POST /api/config rejects invalid or unpaired keys with HTTP 400
+	unpairedID, _ := mesh.GenerateIdentity()
+	postJSON(t, appHTTP.URL+"/api/config", `{"group_chat_enabled":true,"group_members":["not-hex"]}`, 400)
+	postJSON(t, appHTTP.URL+"/api/config", `{"group_chat_enabled":true,"group_members":["`+unpairedID.PublicKeyHex+`"]}`, 400)
+
+	// 9. POST /api/config succeeds with paired friend keys, updates Mesh, and persists
+	postJSON(t, appHTTP.URL+"/api/config", `{"group_chat_enabled":true,"group_members":["`+strings.ToUpper(remoteID.PublicKeyHex)+`","`+friendID.PublicKeyHex+`"]}`, 200)
+	if !myMesh.groupEnabled || len(myMesh.groupMembers) != 2 {
+		t.Fatalf("expected fakeMesh group updated, got enabled=%v members=%v", myMesh.groupEnabled, myMesh.groupMembers)
+	}
+	savedCfg, err := config.LoadConfig(filepath.Join(dir, "config.json"))
+	if err != nil || !savedCfg.GroupChatEnabled || len(savedCfg.GroupMembers) != 2 {
+		t.Fatalf("expected group config persisted, got %+v (err=%v)", savedCfg, err)
+	}
+
+	// 10. Deleting a contact prunes its key from group_members
+	delReq, _ := http.NewRequest(http.MethodDelete, appHTTP.URL+"/api/contacts", bytes.NewBufferString(`{"public_key":"`+remoteID.PublicKeyHex+`"}`))
+	delReq.Header.Set("Content-Type", "application/json")
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatalf("DELETE /api/contacts: %v", err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != 200 {
+		t.Fatalf("DELETE /api/contacts status=%d", delResp.StatusCode)
+	}
+	prunedCfg, err := config.LoadConfig(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prunedCfg.GroupMembers) != 1 || prunedCfg.GroupMembers[0] != friendID.PublicKeyHex {
+		t.Fatalf("expected deleted peer pruned from group_members, got %v", prunedCfg.GroupMembers)
 	}
 }
 

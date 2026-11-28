@@ -31,6 +31,7 @@ type IncomingVoice struct {
 	FilePath     string
 	DurationSec  int
 	ReceivedAt   time.Time
+	IsGroup      bool
 }
 
 // NodeConfig configures an embedded QuestCall Yggdrasil + LAN mesh node.
@@ -42,6 +43,10 @@ type NodeConfig struct {
 	Peers              []string
 	EnableMulticast    bool
 	EnableLANDiscovery bool
+	BroadcastLANName   bool
+	GroupChatEnabled   bool
+	GroupMembers       []string
+	AllowedPeers       []string
 	LANDiscoveryPort   int
 	WebSetupPort       int
 	NetplayTargetAddr  string
@@ -72,6 +77,10 @@ type Node struct {
 	mu               sync.RWMutex
 	profileName      string
 	profileAvatar    string
+	broadcastLANName bool
+	groupChatEnabled bool
+	groupMembers     map[string]struct{}
+	allowedPeers     map[string]struct{}
 	listenURI        string
 	netplayTarget    string
 	nearby        map[string]NearbyPeer
@@ -107,8 +116,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 	opts := []core.SetupOption{
 		core.NodeInfoPrivacy(true),
 		core.NodeInfo{
-			"name": cfg.ProfileName,
-			"app":  "questcall",
+			"app": "questcall",
 		},
 	}
 	for _, p := range cfg.Peers {
@@ -153,24 +161,43 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		return nil, err
 	}
 
+	allowed := make(map[string]struct{}, len(cfg.AllowedPeers))
+	for _, k := range cfg.AllowedPeers {
+		nk := strings.ToLower(strings.TrimSpace(k))
+		if nk != "" {
+			allowed[nk] = struct{}{}
+		}
+	}
+	groupAllowed := make(map[string]struct{}, len(cfg.GroupMembers))
+	for _, k := range cfg.GroupMembers {
+		nk := strings.ToLower(strings.TrimSpace(k))
+		if nk != "" {
+			groupAllowed[nk] = struct{}{}
+		}
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &Node{
-		cfg:           cfg,
-		identity:      cfg.Identity,
-		coreNode:      c,
-		pairingPIN:    pin,
-		ctx:           ctx,
-		cancel:        cancel,
-		profileName:   cfg.ProfileName,
-		profileAvatar: cfg.ProfileAvatar,
-		listenURI:     boundURI,
-		netplayTarget: cfg.NetplayTargetAddr,
-		nearby:        make(map[string]NearbyPeer),
-		presence:      make(map[string]Presence),
-		presenceAt:    make(map[string]time.Time),
-		sessionAt:     make(map[string]time.Time),
-		voiceRx:       make(map[string]*voiceAssembly),
-		voiceAcks:     make(map[[16]byte]chan voiceAckPacket),
+		cfg:              cfg,
+		identity:         cfg.Identity,
+		coreNode:         c,
+		pairingPIN:       pin,
+		ctx:              ctx,
+		cancel:           cancel,
+		profileName:      cfg.ProfileName,
+		profileAvatar:    cfg.ProfileAvatar,
+		broadcastLANName: cfg.BroadcastLANName,
+		groupChatEnabled: cfg.GroupChatEnabled,
+		groupMembers:     groupAllowed,
+		allowedPeers:     allowed,
+		listenURI:        boundURI,
+		netplayTarget:    cfg.NetplayTargetAddr,
+		nearby:           make(map[string]NearbyPeer),
+		presence:         make(map[string]Presence),
+		presenceAt:       make(map[string]time.Time),
+		sessionAt:        make(map[string]time.Time),
+		voiceRx:          make(map[string]*voiceAssembly),
+		voiceAcks:        make(map[[16]byte]chan voiceAckPacket),
 	}
 	n.netplay = newNetplayTunnel(n)
 
@@ -239,6 +266,71 @@ func (n *Node) UpdateProfile(name, avatar string) {
 		n.profileAvatar = strings.TrimSpace(avatar)
 	}
 	n.mu.Unlock()
+}
+
+// SetBroadcastLANName controls whether the device display name is broadcast in cleartext LAN beacons.
+func (n *Node) SetBroadcastLANName(enabled bool) {
+	n.mu.Lock()
+	n.broadcastLANName = enabled
+	n.mu.Unlock()
+}
+
+// SetAllowedPeers replaces the strict Ed25519 allowlist for incoming voice and Netplay traffic.
+func (n *Node) SetAllowedPeers(pubKeys []string) {
+	next := make(map[string]struct{}, len(pubKeys))
+	for _, k := range pubKeys {
+		nk := strings.ToLower(strings.TrimSpace(k))
+		if nk != "" {
+			next[nk] = struct{}{}
+		}
+	}
+	n.mu.Lock()
+	n.allowedPeers = next
+	n.mu.Unlock()
+	if n.netplay != nil {
+		n.netplay.RevokeDisallowedPeers()
+	}
+}
+
+// IsPeerAllowed reports whether the normalized Ed25519 public key hex is in the paired allowlist.
+func (n *Node) IsPeerAllowed(pubHex string) bool {
+	key := strings.ToLower(strings.TrimSpace(pubHex))
+	if key == "" {
+		return false
+	}
+	n.mu.RLock()
+	_, ok := n.allowedPeers[key]
+	n.mu.RUnlock()
+	return ok
+}
+
+// SetGroupConfig updates whether the local Group Voice Channel is active and which paired keys belong to it.
+func (n *Node) SetGroupConfig(enabled bool, memberKeys []string) {
+	next := make(map[string]struct{}, len(memberKeys))
+	for _, k := range memberKeys {
+		nk := strings.ToLower(strings.TrimSpace(k))
+		if nk != "" {
+			next[nk] = struct{}{}
+		}
+	}
+	n.mu.Lock()
+	n.groupChatEnabled = enabled
+	n.groupMembers = next
+	n.mu.Unlock()
+}
+
+// IsGroupPeerAllowed reports whether group voice is enabled locally and pubHex is both paired and in the group allowlist.
+func (n *Node) IsGroupPeerAllowed(pubHex string) bool {
+	key := strings.ToLower(strings.TrimSpace(pubHex))
+	if key == "" {
+		return false
+	}
+	n.mu.RLock()
+	enabled := n.groupChatEnabled
+	_, paired := n.allowedPeers[key]
+	_, inGroup := n.groupMembers[key]
+	n.mu.RUnlock()
+	return enabled && paired && inGroup
 }
 
 // ListenURI returns the bound Yggdrasil TCP listener URI (if any).
@@ -378,8 +470,54 @@ func (n *Node) ensureSession(ctx context.Context, pubHex string) error {
 	}
 }
 
-// SendVoice transmits a voice file directly over the encrypted Yggdrasil stream and waits for ACK.
+// SendVoice transmits a 1-to-1 voice file directly over the encrypted Yggdrasil stream and waits for ACK.
 func (n *Node) SendVoice(ctx context.Context, pubHex, filePath string, durationSec int) error {
+	return n.sendVoice(ctx, pubHex, filePath, durationSec, false)
+}
+
+// SendGroupVoice transmits a group-channel voice file directly over Yggdrasil to an authorized group peer.
+func (n *Node) SendGroupVoice(ctx context.Context, pubHex, filePath string, durationSec int) error {
+	if !n.IsGroupPeerAllowed(pubHex) {
+		return fmt.Errorf("group peer %s is not authorized", strings.ToLower(strings.TrimSpace(pubHex)))
+	}
+	return n.sendVoice(ctx, pubHex, filePath, durationSec, true)
+}
+
+// SendGroupVoiceFanout delivers a voice clip directly over Yggdrasil to each authorized group member concurrently,
+// returning any per-member delivery errors keyed by normalized public key.
+func (n *Node) SendGroupVoiceFanout(ctx context.Context, memberPubKeys []string, filePath string, durationSec int) map[string]error {
+	seen := make(map[string]struct{}, len(memberPubKeys))
+	targets := make([]string, 0, len(memberPubKeys))
+	for _, k := range memberPubKeys {
+		nk := strings.ToLower(strings.TrimSpace(k))
+		if nk == "" {
+			continue
+		}
+		if _, ok := seen[nk]; ok {
+			continue
+		}
+		seen[nk] = struct{}{}
+		targets = append(targets, nk)
+	}
+	errs := make(map[string]error)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, peerKey := range targets {
+		wg.Add(1)
+		go func(pk string) {
+			defer wg.Done()
+			if err := n.SendGroupVoice(ctx, pk, filePath, durationSec); err != nil {
+				mu.Lock()
+				errs[pk] = err
+				mu.Unlock()
+			}
+		}(peerKey)
+	}
+	wg.Wait()
+	return errs
+}
+
+func (n *Node) sendVoice(ctx context.Context, pubHex, filePath string, durationSec int, isGroup bool) error {
 	pub, err := ParsePublicKeyHex(pubHex)
 	if err != nil {
 		return err
@@ -421,6 +559,7 @@ func (n *Node) SendVoice(ctx context.Context, pubHex, filePath string, durationS
 		TotalChunks: totalChunks,
 		DurationSec: uint16(durationSec),
 		Ext:         ext,
+		IsGroup:     isGroup,
 	})
 	if err := n.sendPacket(pub, msgVoiceStart, startPkt); err != nil {
 		return fmt.Errorf("send voice start: %w", err)
@@ -500,6 +639,9 @@ func (n *Node) readLoop() {
 }
 
 func (n *Node) handlePacket(fromPub ed25519.PublicKey, fromHex string, msgType byte, payload []byte) {
+	if !n.IsPeerAllowed(fromHex) {
+		return
+	}
 	switch msgType {
 	case msgPresencePing:
 		p, err := decodePresence(payload)
@@ -529,6 +671,14 @@ func (n *Node) handlePacket(fromPub ed25519.PublicKey, fromHex string, msgType b
 	case msgVoiceStart:
 		st, err := decodeVoiceStart(payload)
 		if err != nil {
+			return
+		}
+		if st.IsGroup && !n.IsGroupPeerAllowed(fromHex) {
+			_ = n.sendPacket(fromPub, msgVoiceAck, encodeVoiceAck(voiceAckPacket{
+				TransferID: st.TransferID,
+				OK:         false,
+				ErrMsg:     "group voice not allowed",
+			}))
 			return
 		}
 		key := fmt.Sprintf("%s:%x", fromHex, st.TransferID)
@@ -624,6 +774,10 @@ func (n *Node) completeVoiceTransfer(fromPub ed25519.PublicKey, fromHex string, 
 		sendAck(false, "missing transfer start")
 		return
 	}
+	if asm.start.IsGroup && !n.IsGroupPeerAllowed(fromHex) {
+		sendAck(false, "group voice not allowed")
+		return
+	}
 
 	var buf bytes.Buffer
 	for idx := uint32(0); idx < asm.start.TotalChunks; idx++ {
@@ -648,7 +802,7 @@ func (n *Node) completeVoiceTransfer(fromPub ed25519.PublicKey, fromHex string, 
 	if inboxDir == "" {
 		inboxDir = os.TempDir()
 	}
-	if err := os.MkdirAll(inboxDir, 0o755); err != nil {
+	if err := os.MkdirAll(inboxDir, 0o700); err != nil {
 		sendAck(false, err.Error())
 		return
 	}
@@ -658,7 +812,7 @@ func (n *Node) completeVoiceTransfer(fromPub ed25519.PublicKey, fromHex string, 
 	}
 	dest := filepath.Join(inboxDir, fmt.Sprintf("p2p-%s-%d%s", fromHex[:8], time.Now().UnixNano(), ext))
 	tmp := dest + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		sendAck(false, err.Error())
 		return
 	}
@@ -679,6 +833,7 @@ func (n *Node) completeVoiceTransfer(fromPub ed25519.PublicKey, fromHex string, 
 			FilePath:     dest,
 			DurationSec:  dur,
 			ReceivedAt:   time.Now().UTC(),
+			IsGroup:      asm.start.IsGroup,
 		})
 	}
 }

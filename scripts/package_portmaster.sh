@@ -31,21 +31,23 @@ cp -f "${PM_DIR}/cover.png" "${STAGE_DIR}/questcall/cover.png"
 cp -f "${PM_DIR}/screenshot.png" "${STAGE_DIR}/questcall/screenshot.png"
 
 cat >"${STAGE_DIR}/questcall/README.txt" <<'EOF'
-QuestCall (questcall.online) - PortMaster Ready-to-Run (aarch64)
-==================================================================
+QuestCall v0.2.0 (questcall.online) - PortMaster Ready-to-Run (aarch64)
+=========================================================================
 1. Copy QuestCall.sh and the questcall/ directory into your Ports folder
    (or install questcall-portmaster-rtr.zip directly with PortMaster).
 2. Launch QuestCall from Ports.
-3. On first boot, scan the on-screen QR code with your phone camera
+3. On first boot (or by pressing Select), scan the on-screen QR code with your phone
    (or browse to http://<device-ip>:8080) to:
    - Set your child's display name & pixel avatar
    - Connect a Telegram bot via @BotFather + one-click /start capture
    - Pair nearby Wi-Fi handhelds (4-digit PIN) or remote friends (questcall://pair link)
+   - Optionally enable the Group Voice Channel (direct Yggdrasil fan-out)
 
 Controls:
-  D-Pad Left/Right : Select contact
-  Hold A           : Talk (P2P voice over Yggdrasil, automatic Telegram fallback)
-  Press B          : Play latest incoming voice message
+  D-Pad Left/Right : Select contact or GROUP channel
+  LB / RB          : Browse cached voice clips (last 10 per contact)
+  Hold A           : Talk (P2P voice over Yggdrasil, Telegram fallback for 1-to-1)
+  Press B          : Play selected / latest incoming voice message
   Press Y          : Activate RetroArch Netplay tunnel (127.0.0.1:55435)
   Press Select     : Open / close QR Admin Setup screen
   Select + Start   : Quit

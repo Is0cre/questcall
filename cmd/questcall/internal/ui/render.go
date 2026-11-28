@@ -25,10 +25,15 @@ type ContactView struct {
 	ChatID     int64
 	PublicKey  string
 	IsHandheld bool
+	IsGroup    bool
+	GroupCount int
 	Presence   string // "", "LAN", "MESH", "OFFLINE"
 	Avatar     *image.RGBA
 	Unread     int
 	HasMessage bool
+	ClipIndex  int
+	ClipTotal  int
+	ClipSender string
 }
 
 // ViewState holds all immutable state needed to render one frame (1280x720, 640x480, etc.).
@@ -373,11 +378,17 @@ func drawBottomStrip(img *image.RGBA, m layoutMetrics, st ViewState) {
 	default:
 		drawContactCards(img, m, st.Contacts, sel)
 		hint := "< > SELECT  A: TALK  B: PLAY  SEL: SETUP"
+		if st.Contacts[sel].ClipTotal > 1 {
+			hint = "< > SEL  A: TALK  B: PLAY  LB/RB: CLIP  SEL: SETUP"
+		}
 		if st.Contacts[sel].IsHandheld && (st.Contacts[sel].Presence == "LAN" || st.Contacts[sel].Presence == "MESH") {
-			hint = "< > SELECT  A: TALK  B: PLAY  Y: NETPLAY  SEL: SETUP"
+			hint = "< > SEL  A: TALK  B: PLAY  Y: NETPLAY  SEL: SETUP"
+			if st.Contacts[sel].ClipTotal > 1 {
+				hint = "< > SEL  A:TALK  B:PLAY  LB/RB:CLIP  Y:NET  SEL:QR"
+			}
 		}
 		if m.compact && len(hint) > 48 {
-			hint = "< > SEL  A:TALK  B:PLAY  Y:NETPLAY  SEL:QR"
+			hint = "< > SEL  A:TALK  B:PLAY  LB/RB:CLIP  SEL:QR"
 		}
 		DrawTextCentered(img, m.w/2, m.h-18, m.hintScale, color.RGBA{0x94, 0xA3, 0xB8, 0xFF}, hint)
 	}
@@ -445,7 +456,11 @@ func drawContactCards(img *image.RGBA, m layoutMetrics, contacts []ContactView, 
 			drawCircleRing(img, avatarCenterX, avatarCenterY, float64(m.avatarSize/2+3), 2, colCoral)
 		}
 
-		if c.IsHandheld {
+		if c.IsGroup {
+			grpLabel := fmt.Sprintf("GRP %d", c.GroupCount)
+			tw, _ := MeasureText(1, grpLabel)
+			drawPill(img, cx+8, y0+8, tw+12, 16, colTeal, color.RGBA{0x07, 0x16, 0x18, 0xFF}, grpLabel, 1)
+		} else if c.IsHandheld {
 			switch c.Presence {
 			case "LAN":
 				drawPill(img, cx+8, y0+8, 44, 16, colGreen, color.RGBA{0x07, 0x16, 0x0C, 0xFF}, "LAN", 1)
@@ -477,6 +492,27 @@ func drawContactCards(img *image.RGBA, m layoutMetrics, contacts []ContactView, 
 			nameY = y0 + cardH - 22
 		}
 		DrawTextCentered(img, avatarCenterX, nameY, m.bodyScale, nameCol, name)
+
+		if isSel && c.ClipTotal > 0 {
+			idx := c.ClipIndex
+			if idx <= 0 {
+				idx = 1
+			}
+			clipLabel := fmt.Sprintf("CLIP %d/%d", idx, c.ClipTotal)
+			if m.compact {
+				clipLabel = fmt.Sprintf("%d/%d", idx, c.ClipTotal)
+			}
+			if c.IsGroup && strings.TrimSpace(c.ClipSender) != "" {
+				if m.compact {
+					clipLabel = fmt.Sprintf("%d/%d %s", idx, c.ClipTotal, strings.ToUpper(truncateRunes(c.ClipSender, 5)))
+				} else {
+					clipLabel = fmt.Sprintf("CLIP %d/%d %s", idx, c.ClipTotal, strings.ToUpper(truncateRunes(c.ClipSender, 6)))
+				}
+			}
+			tw, _ := MeasureText(1, clipLabel)
+			pw := tw + 12
+			drawPill(img, avatarCenterX-pw/2, m.stripTop-6, pw, 16, colTeal, color.RGBA{0x07, 0x16, 0x18, 0xFF}, clipLabel, 1)
+		}
 	}
 }
 
@@ -566,7 +602,22 @@ func drawPlayingStrip(img *image.RGBA, m layoutMetrics, c ContactView, progress 
 	drawCircleRing(img, m.recAvatarX, yCenter, float64(m.avatarSize/2+5+pulse), 4, colGreen)
 
 	DrawText(img, m.recTextX, yCenter-24, m.titleScale, colGreen, "PLAYING...")
-	DrawText(img, m.recTextX, yCenter+10, m.bodyScale, colTextPrimary, strings.ToUpper(truncateRunes(c.Name, 11)))
+	nameLimit := 9
+	if m.compact {
+		nameLimit = 5
+	}
+	playLabel := c.Name
+	if c.IsGroup && strings.TrimSpace(c.ClipSender) != "" {
+		playLabel = c.ClipSender
+	}
+	DrawText(img, m.recTextX, yCenter+10, m.bodyScale, colTextPrimary, strings.ToUpper(truncateRunes(playLabel, nameLimit)))
+	if c.ClipTotal > 0 {
+		idx := c.ClipIndex
+		if idx <= 0 {
+			idx = 1
+		}
+		DrawText(img, m.timerX, yCenter+10, m.bodyScale, colTeal, fmt.Sprintf("%d/%d", idx, c.ClipTotal))
+	}
 
 	barX := m.barX - 10
 	barW := m.w - barX - 40

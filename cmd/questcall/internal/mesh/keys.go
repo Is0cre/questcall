@@ -76,7 +76,7 @@ func identityFromPrivateKey(priv ed25519.PrivateKey, pub ed25519.PublicKey) Devi
 }
 
 func saveIdentityAtomic(path string, id DeviceIdentity) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(storedKeyFile{PrivateKey: id.PrivateKeyHex}, "", "  ")

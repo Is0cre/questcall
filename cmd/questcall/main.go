@@ -22,6 +22,9 @@ import (
 	"github.com/Is0cre/questcall/cmd/questcall/internal/websetup"
 )
 
+// Version identifies the QuestCall release version printed by --version.
+var Version = "v0.2.0"
+
 func main() {
 	var (
 		cfgPath       = flag.String("config", "/storage/.config/questcall/config.json", "Path to config.json")
@@ -43,8 +46,14 @@ func main() {
 		renderPreview = flag.String("render-preview", "", "Render a preview PNG to path and exit")
 		previewState  = flag.String("preview-state", "idle", "Preview state for --render-preview (idle|talking|playing|setup|netplay)")
 		selfTest      = flag.Bool("self-test", false, "Run built-in verification checks and exit")
+		showVersion   = flag.Bool("version", false, "Print QuestCall version and exit")
 	)
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("questcall %s\n", Version)
+		return
+	}
 
 	if *selfTest {
 		if err := runSelfTest(*renderPreview, *bgDirFlag, *bgFileFlag, *previewState, *widthFlag, *heightFlag); err != nil {
@@ -159,9 +168,13 @@ func main() {
 			fmt.Fprintf(os.Stderr, "[mesh] identity disabled: %v\n", idErr)
 		} else {
 			peers := append([]string(nil), cfg.YggdrasilPeers...)
+			var allowedPeers []string
 			for _, c := range contacts {
 				if c.PeerURI != "" {
 					peers = append(peers, c.PeerURI)
+				}
+				if c.IsHandheld() {
+					allowedPeers = append(allowedPeers, c.PublicKey)
 				}
 			}
 			meshNode, err = mesh.NewNode(mesh.NodeConfig{
@@ -172,6 +185,10 @@ func main() {
 				Peers:              peers,
 				EnableMulticast:    cfg.EnableMulticast,
 				EnableLANDiscovery: true,
+				BroadcastLANName:   cfg.BroadcastLANName,
+				GroupChatEnabled:   cfg.GroupChatEnabled,
+				GroupMembers:       cfg.GroupMembers,
+				AllowedPeers:       allowedPeers,
 				WebSetupPort:       cfg.WebSetupPort,
 				NetplayTargetAddr:  fmt.Sprintf("127.0.0.1:%d", cfg.NetplayPort),
 				InboxDir:           store.InboxDir(),
@@ -195,11 +212,8 @@ func main() {
 			OnUpdated:    application.UpdateConfig,
 		})
 		if err == nil {
-			if _, startErr := webSrv.Start(); startErr != nil {
-				fmt.Fprintf(os.Stderr, "[websetup] failed to bind :%d: %v\n", cfg.WebSetupPort, startErr)
-			} else {
-				defer webSrv.Close()
-			}
+			application.SetSetupServer(webSrv, 10*time.Minute)
+			defer webSrv.Close()
 		}
 	}
 

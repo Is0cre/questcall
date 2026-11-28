@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -146,5 +147,105 @@ func TestInboxAndOffsetPersistence(t *testing.T) {
 	}
 	if reloaded.UnreadCount(555) != 0 {
 		t.Fatalf("UnreadCount after MarkRead = %d, want 0", reloaded.UnreadCount(555))
+	}
+}
+
+func TestPerContactBoundedVoiceCacheFIFOAndCleanup(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.MaxClipsPerContact() != DefaultMaxClipsPerContact {
+		t.Fatalf("MaxClipsPerContact = %d, want %d", st.MaxClipsPerContact(), DefaultMaxClipsPerContact)
+	}
+
+	const contactA int64 = 1001
+	const contactB int64 = 2002
+
+	filesA := make([]string, 13)
+	for i := 1; i <= 13; i++ {
+		p := filepath.Join(st.InboxDir(), fmt.Sprintf("a-%02d.wav", i))
+		if err := os.WriteFile(p, []byte("audio-a"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		filesA[i-1] = p
+		if err := st.AddIncoming(InboxMessage{
+			MessageID:   int64(i),
+			ChatID:      contactA,
+			Sender:      "Mom",
+			FilePath:    p,
+			DurationSec: 2,
+			ReceivedAt:  time.Now().Add(time.Duration(i) * time.Second),
+			Unread:      true,
+		}); err != nil {
+			t.Fatalf("AddIncoming A %d: %v", i, err)
+		}
+	}
+
+	filesB := make([]string, 4)
+	for i := 1; i <= 4; i++ {
+		p := filepath.Join(st.InboxDir(), fmt.Sprintf("b-%02d.wav", i))
+		if err := os.WriteFile(p, []byte("audio-b"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		filesB[i-1] = p
+		if err := st.AddIncoming(InboxMessage{
+			MessageID:   int64(100 + i),
+			ChatID:      contactB,
+			Sender:      "Leo",
+			FilePath:    p,
+			DurationSec: 3,
+			ReceivedAt:  time.Now().Add(time.Duration(i) * time.Second),
+			Unread:      true,
+		}); err != nil {
+			t.Fatalf("AddIncoming B %d: %v", i, err)
+		}
+	}
+
+	// Contact A keeps only clips 13..4 (newest-first); clips 1..3 evicted & deleted.
+	clipsA := st.Clips(contactA)
+	if len(clipsA) != 10 || st.ClipCount(contactA) != 10 {
+		t.Fatalf("contactA len = %d (%d), want 10", len(clipsA), st.ClipCount(contactA))
+	}
+	if clipsA[0].MessageID != 13 || clipsA[9].MessageID != 4 {
+		t.Fatalf("unexpected newest/oldest MessageIDs for contactA: newest=%d oldest=%d", clipsA[0].MessageID, clipsA[9].MessageID)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := os.Stat(filesA[i]); !os.IsNotExist(err) {
+			t.Fatalf("expected evicted clip %s to be deleted, stat err=%v", filesA[i], err)
+		}
+	}
+	for i := 3; i < 13; i++ {
+		if _, err := os.Stat(filesA[i]); err != nil {
+			t.Fatalf("expected retained clip %s to exist: %v", filesA[i], err)
+		}
+	}
+
+	// Contact B stays completely isolated with all 4 clips intact on disk.
+	clipsB := st.Clips(contactB)
+	if len(clipsB) != 4 || st.UnreadCount(contactB) != 4 {
+		t.Fatalf("contactB clips=%d unread=%d, want 4/4", len(clipsB), st.UnreadCount(contactB))
+	}
+	for _, p := range filesB {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected contactB clip %s untouched: %v", p, err)
+		}
+	}
+
+	// Marking one clip read leaves other unread clips intact and persists on reload.
+	if err := st.MarkMessageRead(contactA, 13); err != nil {
+		t.Fatal(err)
+	}
+	if st.UnreadCount(contactA) != 9 {
+		t.Fatalf("contactA UnreadCount after single read = %d, want 9", st.UnreadCount(contactA))
+	}
+	reloaded, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rA := reloaded.Clips(contactA)
+	if len(rA) != 10 || !rA[0].Played() || !rA[1].Unread {
+		t.Fatalf("unexpected reloaded clip states: first=%+v second=%+v", rA[0], rA[1])
 	}
 }

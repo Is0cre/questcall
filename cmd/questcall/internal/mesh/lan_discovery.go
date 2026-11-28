@@ -190,7 +190,15 @@ func (n *Node) lanBroadcastLoop(ctx context.Context, conn net.PacketConn, pconn 
 		n.mu.RLock()
 		name := n.profileName
 		avatar := n.profileAvatar
+		broadcastName := n.broadcastLANName
 		n.mu.RUnlock()
+		if !broadcastName {
+			tag := n.identity.PublicKeyHex
+			if len(tag) > 4 {
+				tag = tag[:4]
+			}
+			name = fmt.Sprintf("QuestCall-%s", strings.ToUpper(tag))
+		}
 		payload := lanBeaconPayload{
 			App:       "questcall",
 			Name:      name,

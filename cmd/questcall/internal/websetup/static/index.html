@@ -25,6 +25,12 @@
         <label>16-Bit Pixel Avatar</label>
         <div class="avatar-grid" id="avatarGrid"></div>
       </div>
+      <div class="field">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+          <input id="broadcastLanName" type="checkbox" style="width:auto;">
+          <span>Share display name on local Wi-Fi discovery beacons (off by default)</span>
+        </label>
+      </div>
       <div class="actions">
         <button class="btn primary" id="saveProfileBtn" type="button">Save Profile</button>
         <span class="status" id="profileStatus"></span>
@@ -91,6 +97,23 @@
           <button class="btn primary" id="pairLinkBtn" type="button">Add Friend</button>
         </div>
         <div class="status" id="pairStatus"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2><span class="step">4</span> Group Voice Channel (Opt-In)</h2>
+      <p class="muted">Off by default. When enabled by an Admin, voice clips recorded in the <strong>GROUP</strong> channel fan out directly over encrypted Yggdrasil P2P mesh to the checked handheld friends below &mdash; no central server is ever used. Only selected members can send to your Group Channel.</p>
+      <div class="field">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+          <input id="groupChatEnabled" type="checkbox" style="width:auto;">
+          <span>Enable Group Voice Channel (<code>group_chat_enabled</code>)</span>
+        </label>
+      </div>
+      <h3>Authorized Group Members (Paired Handhelds)</h3>
+      <ul class="list" id="groupMembersList"></ul>
+      <div class="actions">
+        <button class="btn primary" id="saveGroupBtn" type="button">Save Group Settings</button>
+        <span class="status" id="groupStatus"></span>
       </div>
     </section>
 

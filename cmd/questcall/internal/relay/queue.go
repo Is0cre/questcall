@@ -15,6 +15,7 @@ type OutboxItem struct {
 	ID          string    `json:"id"`
 	ChatID      int64     `json:"chat_id"`
 	PeerKey     string    `json:"peer_key,omitempty"`
+	IsGroup     bool      `json:"is_group,omitempty"`
 	FilePath    string    `json:"file_path"`
 	DurationSec int       `json:"duration_sec"`
 	CreatedAt   time.Time `json:"created_at"`
@@ -22,15 +23,24 @@ type OutboxItem struct {
 	LastError   string    `json:"last_error,omitempty"`
 }
 
+// DefaultMaxClipsPerContact is the default per-contact cap on cached received voice clips.
+const DefaultMaxClipsPerContact = 10
+
 // InboxMessage represents a received incoming voice clip from a contact.
 type InboxMessage struct {
 	MessageID   int64     `json:"message_id"`
 	ChatID      int64     `json:"chat_id"`
 	PeerKey     string    `json:"peer_key,omitempty"`
+	Sender      string    `json:"sender,omitempty"`
 	FilePath    string    `json:"file_path"`
 	DurationSec int       `json:"duration_sec"`
 	ReceivedAt  time.Time `json:"received_at"`
 	Unread      bool      `json:"unread"`
+}
+
+// Played reports whether this cached voice clip has already been played.
+func (m InboxMessage) Played() bool {
+	return !m.Unread
 }
 
 type offsetState struct {
@@ -42,31 +52,33 @@ type SenderFn func(ctx context.Context, item OutboxItem) error
 
 // Store manages crash-safe outbox, inbox, and update offset persistence.
 type Store struct {
-	mu           sync.Mutex
-	rootDir      string
-	outboxDir    string
-	inboxDir     string
-	outboxPath   string
-	inboxPath    string
-	offsetPath   string
-	outbox       []OutboxItem
-	inbox        map[int64][]InboxMessage
-	updateOffset int64
+	mu                 sync.Mutex
+	rootDir            string
+	outboxDir          string
+	inboxDir           string
+	outboxPath         string
+	inboxPath          string
+	offsetPath         string
+	outbox             []OutboxItem
+	inbox              map[int64][]InboxMessage
+	maxClipsPerContact int
+	updateOffset       int64
 }
 
 // Open initializes or reloads the persistent queue state under rootDir.
 func Open(rootDir string) (*Store, error) {
 	s := &Store{
-		rootDir:    rootDir,
-		outboxDir:  filepath.Join(rootDir, "outbox"),
-		inboxDir:   filepath.Join(rootDir, "inbox"),
-		outboxPath: filepath.Join(rootDir, "outbox.json"),
-		inboxPath:  filepath.Join(rootDir, "inbox.json"),
-		offsetPath: filepath.Join(rootDir, "update_offset.json"),
-		inbox:      make(map[int64][]InboxMessage),
+		rootDir:            rootDir,
+		outboxDir:          filepath.Join(rootDir, "outbox"),
+		inboxDir:           filepath.Join(rootDir, "inbox"),
+		outboxPath:         filepath.Join(rootDir, "outbox.json"),
+		inboxPath:          filepath.Join(rootDir, "inbox.json"),
+		offsetPath:         filepath.Join(rootDir, "update_offset.json"),
+		inbox:              make(map[int64][]InboxMessage),
+		maxClipsPerContact: DefaultMaxClipsPerContact,
 	}
 	for _, dir := range []string{s.rootDir, s.outboxDir, s.inboxDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("mkdir %s: %w", dir, err)
 		}
 	}
@@ -123,6 +135,15 @@ func (s *Store) Enqueue(chatID int64, filePath string, durationSec int) (OutboxI
 
 // EnqueueForContact appends an outgoing voice clip targeting either a Telegram chat or P2P peer key.
 func (s *Store) EnqueueForContact(chatID int64, peerKey, filePath string, durationSec int) (OutboxItem, error) {
+	return s.enqueue(chatID, peerKey, filePath, durationSec, false)
+}
+
+// EnqueueGroupVoice appends an outgoing group-channel voice clip targeting a specific group member's Yggdrasil peer key.
+func (s *Store) EnqueueGroupVoice(chatID int64, peerKey, filePath string, durationSec int) (OutboxItem, error) {
+	return s.enqueue(chatID, peerKey, filePath, durationSec, true)
+}
+
+func (s *Store) enqueue(chatID int64, peerKey, filePath string, durationSec int, isGroup bool) (OutboxItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -131,6 +152,7 @@ func (s *Store) EnqueueForContact(chatID int64, peerKey, filePath string, durati
 		ID:          fmt.Sprintf("%d-%d", now.UnixNano(), len(s.outbox)+1),
 		ChatID:      chatID,
 		PeerKey:     peerKey,
+		IsGroup:     isGroup,
 		FilePath:    filePath,
 		DurationSec: durationSec,
 		CreatedAt:   now,
@@ -206,10 +228,35 @@ func (s *Store) RecordAttempt(id, errMsg string) error {
 	return nil
 }
 
-// AddIncoming records a received incoming voice message (keeping up to 10 clips per contact).
+// SetMaxClipsPerContact overrides the per-contact incoming clip cache cap (defaults to 10 when <= 0).
+func (s *Store) SetMaxClipsPerContact(limit int) {
+	if limit <= 0 {
+		limit = DefaultMaxClipsPerContact
+	}
+	s.mu.Lock()
+	s.maxClipsPerContact = limit
+	s.mu.Unlock()
+}
+
+// MaxClipsPerContact returns the active per-contact incoming clip cache capacity.
+func (s *Store) MaxClipsPerContact() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.maxClipsPerContact <= 0 {
+		return DefaultMaxClipsPerContact
+	}
+	return s.maxClipsPerContact
+}
+
+// AddIncoming records a received incoming voice message (keeping up to MaxClipsPerContact clips per contact).
 func (s *Store) AddIncoming(msg InboxMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	limit := s.maxClipsPerContact
+	if limit <= 0 {
+		limit = DefaultMaxClipsPerContact
+	}
 
 	list := s.inbox[msg.ChatID]
 	for _, existing := range list {
@@ -218,23 +265,54 @@ func (s *Store) AddIncoming(msg InboxMessage) error {
 		}
 	}
 	list = append(list, msg)
-	var removed []string
-	if len(list) > 10 {
-		for _, old := range list[:len(list)-10] {
-			removed = append(removed, old.FilePath)
+	var evicted []string
+	if len(list) > limit {
+		for _, old := range list[:len(list)-limit] {
+			evicted = append(evicted, old.FilePath)
 		}
-		list = list[len(list)-10:]
+		list = append([]InboxMessage(nil), list[len(list)-limit:]...)
 	}
 	s.inbox[msg.ChatID] = list
 	if err := writeJSONAtomic(s.inboxPath, s.inbox); err != nil {
 		return err
 	}
-	for _, p := range removed {
-		if p != "" && p != msg.FilePath {
+	retained := make(map[string]struct{}, len(list))
+	for _, kept := range list {
+		if kept.FilePath != "" {
+			retained[kept.FilePath] = struct{}{}
+		}
+	}
+	for _, p := range evicted {
+		if p == "" {
+			continue
+		}
+		if _, keep := retained[p]; !keep {
 			_ = os.Remove(p)
 		}
 	}
 	return nil
+}
+
+// Clips returns the cached incoming voice clips for chatID ordered newest-first (index 0 = latest).
+func (s *Store) Clips(chatID int64) []InboxMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := s.inbox[chatID]
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]InboxMessage, len(list))
+	for i := range list {
+		out[i] = list[len(list)-1-i]
+	}
+	return out
+}
+
+// ClipCount returns the number of cached incoming voice clips for chatID.
+func (s *Store) ClipCount(chatID int64) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.inbox[chatID])
 }
 
 // Latest returns the most recent incoming voice note for chatID, if any.
@@ -246,6 +324,26 @@ func (s *Store) Latest(chatID int64) (InboxMessage, bool) {
 		return InboxMessage{}, false
 	}
 	return list[len(list)-1], true
+}
+
+// MarkMessageRead clears the unread flag on one specific cached clip for chatID.
+func (s *Store) MarkMessageRead(chatID, messageID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	list := s.inbox[chatID]
+	changed := false
+	for i := range list {
+		if list[i].MessageID == messageID && list[i].Unread {
+			list[i].Unread = false
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	s.inbox[chatID] = list
+	return writeJSONAtomic(s.inboxPath, s.inbox)
 }
 
 // UnreadCount returns the number of unread voice messages for chatID.
@@ -396,6 +494,10 @@ func writeJSONAtomic(path string, v any) error {
 	}()
 
 	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
 		tmp.Close()
 		return err
 	}

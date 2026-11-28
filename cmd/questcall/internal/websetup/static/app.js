@@ -118,6 +118,7 @@
     const st = await api('/api/status');
     el('profileName').value = st.profile_name || '';
     selectedAvatar = (st.profile_avatar || 'preset:fox').replace(/^preset:/, '');
+    el('broadcastLanName').checked = !!st.broadcast_lan_name;
     renderAvatars();
     if (st.has_bot_token && !el('botToken').value) {
       el('botToken').placeholder = 'Bot token saved (enter new token to replace)';
@@ -125,8 +126,44 @@
     el('myPin').textContent = st.pairing_pin || '----';
     el('myInviteLink').value = st.invite_link || '';
     el('deviceMeta').textContent = 'URL: ' + (st.setup_url || '-') + ' | Mesh IPv6: ' + (st.ygg_ipv6 || 'offline');
+    el('groupChatEnabled').checked = !!st.group_chat_enabled;
     renderContacts(st.contacts || []);
+    renderGroupMembers(st.contacts || [], st.group_members || []);
     renderNearby(st.nearby || []);
+  }
+
+  function renderGroupMembers(contacts, groupMembers) {
+    const ul = el('groupMembersList');
+    ul.innerHTML = '';
+    const selected = new Set((groupMembers || []).map((k) => String(k || '').trim().toLowerCase()));
+    const handhelds = (contacts || []).filter((c) => !!c.public_key);
+    if (handhelds.length === 0) {
+      const li = document.createElement('li');
+      li.innerHTML = '<span class="muted">Pair at least one friend handheld in Step 3 to add Group Channel members.</span>';
+      ul.appendChild(li);
+      return;
+    }
+    handhelds.forEach((c) => {
+      const pk = String(c.public_key || '').trim().toLowerCase();
+      const li = document.createElement('li');
+      const label = document.createElement('label');
+      label.style.display = 'flex';
+      label.style.alignItems = 'center';
+      label.style.gap = '10px';
+      label.style.cursor = 'pointer';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'group-member-cb';
+      cb.value = pk;
+      cb.checked = selected.has(pk);
+      cb.style.width = 'auto';
+      const text = document.createElement('span');
+      text.innerHTML = '<strong>' + escapeHtml(c.name) + '</strong> <span class="muted">(' + escapeHtml(c.presence || 'OFFLINE') + ')</span>';
+      label.appendChild(cb);
+      label.appendChild(text);
+      li.appendChild(label);
+      ul.appendChild(li);
+    });
   }
 
   async function copyText(text) {
@@ -160,7 +197,11 @@
       await api('/api/profile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ profile_name: el('profileName').value.trim(), profile_avatar: 'preset:' + selectedAvatar })
+        body: JSON.stringify({
+          profile_name: el('profileName').value.trim(),
+          profile_avatar: 'preset:' + selectedAvatar,
+          broadcast_lan_name: el('broadcastLanName').checked
+        })
       });
       setStatus('profileStatus', 'Profile saved.', true);
       await loadStatus();
@@ -283,6 +324,24 @@
       await loadStatus();
     } catch (err) {
       setStatus('pairStatus', err.message, false);
+    }
+  };
+
+  el('saveGroupBtn').onclick = async () => {
+    try {
+      const members = Array.from(document.querySelectorAll('.group-member-cb:checked')).map((cb) => cb.value);
+      await api('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          group_chat_enabled: el('groupChatEnabled').checked,
+          group_members: members
+        })
+      });
+      setStatus('groupStatus', 'Group settings saved!', true);
+      await loadStatus();
+    } catch (err) {
+      setStatus('groupStatus', err.message, false);
     }
   };
 

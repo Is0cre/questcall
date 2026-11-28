@@ -254,3 +254,348 @@ func TestPollUpdateAllowlistAndAtomicInbox(t *testing.T) {
 		t.Fatalf("UpdateOffset = %d, want 51", reloaded.UpdateOffset())
 	}
 }
+
+type fakeSetupServer struct {
+	running      bool
+	lastActivity time.Time
+	startCount   int
+	closeCount   int
+}
+
+func (f *fakeSetupServer) Start() (string, error) {
+	f.running = true
+	f.startCount++
+	f.lastActivity = time.Now()
+	return "127.0.0.1:18080", nil
+}
+
+func (f *fakeSetupServer) Close() error {
+	f.running = false
+	f.closeCount++
+	return nil
+}
+
+func (f *fakeSetupServer) IsRunning() bool {
+	return f.running
+}
+
+func (f *fakeSetupServer) LastActivity() time.Time {
+	return f.lastActivity
+}
+
+func TestSetupServerLifecycleAndIdleTimeout(t *testing.T) {
+	dir := t.TempDir()
+	st, err := relay.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.DataDir = dir
+
+	be := display.NewHeadlessBackend()
+	defer be.Close()
+
+	a := New(cfg, config.MockContacts(), st, nil, be, true)
+	srv := &fakeSetupServer{}
+	a.SetSetupServer(srv, 50*time.Millisecond)
+
+	if srv.IsRunning() || srv.startCount != 0 {
+		t.Fatalf("expected setup server stopped initially, got running=%v starts=%d", srv.IsRunning(), srv.startCount)
+	}
+
+	// Entering Admin Setup starts the listener.
+	a.SetSetupMode(true)
+	if !srv.IsRunning() || srv.startCount != 1 {
+		t.Fatalf("expected setup server running in setup mode, got running=%v starts=%d", srv.IsRunning(), srv.startCount)
+	}
+
+	// Exiting via SELECT button stops the listener.
+	a.HandleEvent(display.Event{Kind: display.EventSetup})
+	if srv.IsRunning() || srv.closeCount != 1 {
+		t.Fatalf("expected setup server closed on exit, got running=%v closes=%d", srv.IsRunning(), srv.closeCount)
+	}
+
+	// Re-entering starts it again cleanly, then idle timeout shuts it down.
+	a.HandleEvent(display.Event{Kind: display.EventSetup})
+	if !srv.IsRunning() || srv.startCount != 2 {
+		t.Fatalf("expected setup server restarted, got running=%v starts=%d", srv.IsRunning(), srv.startCount)
+	}
+	time.Sleep(70 * time.Millisecond)
+	a.checkSetupIdleTimeout()
+	if srv.IsRunning() || a.BuildViewState().SetupMode {
+		t.Fatalf("expected setup server & mode to close on idle timeout, running=%v setupMode=%v", srv.IsRunning(), a.BuildViewState().SetupMode)
+	}
+}
+
+func TestPerContactClipBrowsingAndNonInterruptingIncoming(t *testing.T) {
+	dir := t.TempDir()
+	st, err := relay.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.DataDir = dir
+
+	contacts := config.MockContacts()
+	c0Key := contacts[0].QueueKey()
+	c1Key := contacts[1].QueueKey()
+
+	for i := 1; i <= 3; i++ {
+		if err := st.AddIncoming(relay.InboxMessage{
+			MessageID:   int64(i),
+			ChatID:      c0Key,
+			Sender:      contacts[0].Name,
+			FilePath:    filepath.Join(st.InboxDir(), "mock-c0.wav"),
+			DurationSec: 2,
+			ReceivedAt:  time.Now(),
+			Unread:      true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= 2; i++ {
+		if err := st.AddIncoming(relay.InboxMessage{
+			MessageID:   int64(100 + i),
+			ChatID:      c1Key,
+			Sender:      contacts[1].Name,
+			FilePath:    filepath.Join(st.InboxDir(), "mock-c1.wav"),
+			DurationSec: 2,
+			ReceivedAt:  time.Now(),
+			Unread:      true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	be := display.NewHeadlessBackend()
+	defer be.Close()
+
+	a := New(cfg, contacts, st, nil, be, true)
+	vs := a.BuildViewState()
+	if vs.Contacts[0].ClipIndex != 1 || vs.Contacts[0].ClipTotal != 3 || vs.Contacts[0].Unread != 3 {
+		t.Fatalf("initial c0 clip view = %+v, want 1/3 unread=3", vs.Contacts[0])
+	}
+
+	// Step forward/back across cached clips with LB / RB.
+	a.HandleEvent(display.Event{Kind: display.EventClipNext})
+	if got := a.BuildViewState().Contacts[0].ClipIndex; got != 2 {
+		t.Fatalf("after ClipNext ClipIndex = %d, want 2", got)
+	}
+	a.HandleEvent(display.Event{Kind: display.EventClipNext})
+	if got := a.BuildViewState().Contacts[0].ClipIndex; got != 3 {
+		t.Fatalf("after second ClipNext ClipIndex = %d, want 3", got)
+	}
+	a.HandleEvent(display.Event{Kind: display.EventClipPrev})
+	if got := a.BuildViewState().Contacts[0].ClipIndex; got != 2 {
+		t.Fatalf("after ClipPrev ClipIndex = %d, want 2", got)
+	}
+
+	// Play selected clip 2/3 -> clears unread only for that clip and keeps playing.
+	a.HandleEvent(display.Event{Kind: display.EventPlay})
+	vsPlaying := a.BuildViewState()
+	if !vsPlaying.Playing || vsPlaying.Contacts[0].Unread != 2 {
+		t.Fatalf("expected active playback with 2 unread remaining, got playing=%v unread=%d", vsPlaying.Playing, vsPlaying.Contacts[0].Unread)
+	}
+
+	// Delivering a new incoming clip must NOT interrupt active playback.
+	_ = st.AddIncoming(relay.InboxMessage{
+		MessageID:   4,
+		ChatID:      c0Key,
+		Sender:      contacts[0].Name,
+		FilePath:    filepath.Join(st.InboxDir(), "mock-c0-4.wav"),
+		DurationSec: 2,
+		ReceivedAt:  time.Now(),
+		Unread:      true,
+	})
+	vsAfterIncoming := a.BuildViewState()
+	if !vsAfterIncoming.Playing || vsAfterIncoming.Contacts[0].ClipTotal != 4 || vsAfterIncoming.Contacts[0].Unread != 3 {
+		t.Fatalf("incoming clip disrupted playback or counts: playing=%v c0=%+v", vsAfterIncoming.Playing, vsAfterIncoming.Contacts[0])
+	}
+
+	// Switching contact stops playback and shows Contact 1's isolated 1/2 cache.
+	a.HandleEvent(display.Event{Kind: display.EventRight})
+	vsC1 := a.BuildViewState()
+	if vsC1.Selected != 1 || vsC1.Playing || vsC1.Contacts[1].ClipIndex != 1 || vsC1.Contacts[1].ClipTotal != 2 {
+		t.Fatalf("unexpected c1 state after switch: sel=%d playing=%v c1=%+v", vsC1.Selected, vsC1.Playing, vsC1.Contacts[1])
+	}
+}
+
+func TestGroupChannelBoundedCacheFanoutAndRejection(t *testing.T) {
+	dir := t.TempDir()
+	st, err := relay.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	leoKey := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	samKey := "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	rogueKey := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	contacts := []config.Contact{
+		{Name: "Mom", ChatID: 100001, AvatarPath: "preset:fox"},
+		{Name: "Leo", PublicKey: leoKey, AvatarPath: "preset:robot"},
+		{Name: "Sam", PublicKey: samKey, AvatarPath: "preset:knight"},
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = dir
+	cfg.RecordMinMs = 5
+	cfg.GroupChatEnabled = false
+	cfg.GroupMembers = []string{leoKey, samKey}
+
+	be := display.NewHeadlessBackend()
+	defer be.Close()
+	a := New(cfg, contacts, st, nil, be, true)
+
+	// 1. Default group_chat_enabled=false: GROUP channel is hidden and incoming group clip is rejected + removed.
+	if vs := a.BuildViewState(); len(vs.Contacts) != 3 {
+		t.Fatalf("expected 3 channels when group disabled, got %d", len(vs.Contacts))
+	}
+	rejectedFile := filepath.Join(st.InboxDir(), "rejected.wav")
+	_ = os.WriteFile(rejectedFile, []byte("NOPE"), 0o600)
+	a.OnMeshVoice(mesh.IncomingVoice{
+		SenderPubHex: leoKey,
+		FilePath:     rejectedFile,
+		DurationSec:  2,
+		ReceivedAt:   time.Now(),
+		IsGroup:      true,
+	})
+	if len(st.Clips(config.GroupQueueKey)) != 0 {
+		t.Fatal("expected group clip to be rejected when group_chat_enabled=false")
+	}
+	if _, err := os.Stat(rejectedFile); !os.IsNotExist(err) {
+		t.Fatal("expected rejected group clip file to be removed")
+	}
+
+	// 2. Enable GroupChatEnabled: GROUP channel appears with member count 2.
+	cfg.GroupChatEnabled = true
+	a.UpdateConfig(cfg, contacts)
+	vs := a.BuildViewState()
+	if len(vs.Contacts) != 4 {
+		t.Fatalf("expected 4 channels with GROUP enabled, got %d", len(vs.Contacts))
+	}
+	grpView := vs.Contacts[3]
+	if !grpView.IsGroup || grpView.GroupCount != 2 || grpView.Name != "GROUP" || grpView.ChatID != config.GroupQueueKey {
+		t.Fatalf("unexpected GROUP channel view: %+v", grpView)
+	}
+
+	// 3. Paired non-member (Mom or rogueKey) sending IsGroup=true is strictly rejected.
+	rogueFile := filepath.Join(st.InboxDir(), "rogue.wav")
+	_ = os.WriteFile(rogueFile, []byte("ROGUE"), 0o600)
+	a.OnMeshVoice(mesh.IncomingVoice{
+		SenderPubHex: rogueKey,
+		FilePath:     rogueFile,
+		DurationSec:  2,
+		ReceivedAt:   time.Now(),
+		IsGroup:      true,
+	})
+	if len(st.Clips(config.GroupQueueKey)) != 0 {
+		t.Fatal("expected unpaired sender group clip to be rejected")
+	}
+
+	// 4. Deliver 12 group clips from Leo and Sam -> bounded at 10, oldest 2 deleted, sender preserved.
+	var createdFiles []string
+	for i := 0; i < 12; i++ {
+		sender := leoKey
+		if i%2 == 1 {
+			sender = samKey
+		}
+		p := filepath.Join(st.InboxDir(), time.Now().Format("150405.000000000")+".wav")
+		_ = os.WriteFile(p, []byte("WAVE"), 0o600)
+		createdFiles = append(createdFiles, p)
+		a.OnMeshVoice(mesh.IncomingVoice{
+			SenderPubHex: sender,
+			FilePath:     p,
+			DurationSec:  2,
+			ReceivedAt:   time.Now().Add(time.Duration(i) * time.Millisecond),
+			IsGroup:      true,
+		})
+		time.Sleep(time.Millisecond)
+	}
+	grpClips := st.Clips(config.GroupQueueKey)
+	if len(grpClips) != relay.DefaultMaxClipsPerContact {
+		t.Fatalf("expected %d bounded group clips, got %d", relay.DefaultMaxClipsPerContact, len(grpClips))
+	}
+	if _, err := os.Stat(createdFiles[0]); !os.IsNotExist(err) {
+		t.Fatal("expected oldest evicted group clip file[0] to be deleted")
+	}
+	if _, err := os.Stat(createdFiles[11]); err != nil {
+		t.Fatalf("expected newest group clip file[11] to exist: %v", err)
+	}
+
+	// Navigate to GROUP (index 3) and browse with LB/RB, checking ClipSender and non-interrupting playback.
+	a.HandleEvent(display.Event{Kind: display.EventRight}) // 1
+	a.HandleEvent(display.Event{Kind: display.EventRight}) // 2
+	a.HandleEvent(display.Event{Kind: display.EventRight}) // 3 (GROUP)
+	vsGrp := a.BuildViewState()
+	if vsGrp.Selected != 3 || vsGrp.Contacts[3].ClipIndex != 1 || vsGrp.Contacts[3].ClipTotal != 10 || vsGrp.Contacts[3].ClipSender != "Sam" {
+		t.Fatalf("unexpected GROUP state before browse: sel=%d view=%+v", vsGrp.Selected, vsGrp.Contacts[3])
+	}
+	a.HandleEvent(display.Event{Kind: display.EventClipNext})
+	vsNext := a.BuildViewState()
+	if vsNext.Contacts[3].ClipIndex != 2 || vsNext.Contacts[3].ClipSender != "Leo" {
+		t.Fatalf("after ClipNext expected 2/10 Leo, got %+v", vsNext.Contacts[3])
+	}
+
+	a.HandleEvent(display.Event{Kind: display.EventPlay})
+	if !a.BuildViewState().Playing {
+		t.Fatal("expected group clip playback to start")
+	}
+	pExtra := filepath.Join(st.InboxDir(), "extra-group.wav")
+	_ = os.WriteFile(pExtra, []byte("WAVE"), 0o600)
+	a.OnMeshVoice(mesh.IncomingVoice{
+		SenderPubHex: leoKey,
+		FilePath:     pExtra,
+		DurationSec:  2,
+		ReceivedAt:   time.Now(),
+		IsGroup:      true,
+	})
+	if !a.BuildViewState().Playing {
+		t.Fatal("expected new incoming group voice not to interrupt active playback")
+	}
+	a.HandleEvent(display.Event{Kind: display.EventPlay}) // stop playback
+
+	// 5. Hold A on GROUP -> stages 2 independent IsGroup outbox items targeting leoKey and samKey (no Telegram fallback).
+	a.HandleEvent(display.Event{Kind: display.EventTalkDown})
+	time.Sleep(40 * time.Millisecond)
+	a.HandleEvent(display.Event{Kind: display.EventTalkUp})
+
+	outbox := st.SnapshotOutbox()
+	if len(outbox) != 2 {
+		t.Fatalf("expected 2 fanned-out group outbox items, got %d", len(outbox))
+	}
+	seenPeers := map[string]bool{}
+	for _, it := range outbox {
+		if !it.IsGroup || it.ChatID != config.GroupQueueKey {
+			t.Fatalf("unexpected group outbox item: %+v", it)
+		}
+		if _, err := os.Stat(it.FilePath); err != nil {
+			t.Fatalf("staged group outbox file missing %q: %v", it.FilePath, err)
+		}
+		seenPeers[it.PeerKey] = true
+	}
+	if !seenPeers[leoKey] || !seenPeers[samKey] {
+		t.Fatalf("expected outbox items for both leoKey and samKey, got %v", seenPeers)
+	}
+
+	// Verify deliverOutboxItem rejects IsGroup items without mesh and never falls back to Telegram even if ChatID > 0.
+	tgHits := 0
+	tgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tgHits++
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer tgSrv.Close()
+	a.mu.Lock()
+	a.tg = &relay.Client{Token: "TEST", BaseURL: tgSrv.URL, HTTPClient: tgSrv.Client()}
+	a.mu.Unlock()
+	err = a.deliverOutboxItem(context.Background(), relay.OutboxItem{
+		ID:       "grp-no-mesh",
+		ChatID:   100001,
+		PeerKey:  leoKey,
+		IsGroup:  true,
+		FilePath: outbox[0].FilePath,
+	})
+	if err == nil || tgHits != 0 {
+		t.Fatalf("expected error without Telegram fallback for group item, err=%v tgHits=%d", err, tgHits)
+	}
+}

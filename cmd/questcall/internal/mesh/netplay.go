@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,21 +38,23 @@ type NetplayTunnel struct {
 	tcpLn      net.Listener
 	udpConn    *net.UDPConn
 	nextConnID uint32
-	conns      map[uint32]net.Conn
-	udpClients map[uint16]*net.UDPAddr
-	remoteConns map[uint32]net.Conn
-	remoteUDPs  map[string]*net.UDPConn
-	bytesTX    atomic.Uint64
-	bytesRX    atomic.Uint64
+	conns          map[uint32]net.Conn
+	udpClients     map[uint16]*net.UDPAddr
+	remoteConns    map[uint32]net.Conn
+	remoteConnPeer map[uint32]string
+	remoteUDPs     map[string]*net.UDPConn
+	bytesTX        atomic.Uint64
+	bytesRX        atomic.Uint64
 }
 
 func newNetplayTunnel(node *Node) *NetplayTunnel {
 	return &NetplayTunnel{
-		node:        node,
-		conns:       make(map[uint32]net.Conn),
-		udpClients:  make(map[uint16]*net.UDPAddr),
-		remoteConns: make(map[uint32]net.Conn),
-		remoteUDPs:  make(map[string]*net.UDPConn),
+		node:           node,
+		conns:          make(map[uint32]net.Conn),
+		udpClients:     make(map[uint16]*net.UDPAddr),
+		remoteConns:    make(map[uint32]net.Conn),
+		remoteConnPeer: make(map[uint32]string),
+		remoteUDPs:     make(map[string]*net.UDPConn),
 	}
 }
 
@@ -99,6 +102,11 @@ func (nt *NetplayTunnel) Start(targetPubHex, targetName, listenAddr string) (str
 // Stop tears down any active local Netplay listeners and connections.
 func (nt *NetplayTunnel) Stop() {
 	nt.mu.Lock()
+	nt.stopLocked()
+	nt.mu.Unlock()
+}
+
+func (nt *NetplayTunnel) stopLocked() {
 	nt.active = false
 	if nt.tcpLn != nil {
 		_ = nt.tcpLn.Close()
@@ -115,6 +123,7 @@ func (nt *NetplayTunnel) Stop() {
 	for id, c := range nt.remoteConns {
 		_ = c.Close()
 		delete(nt.remoteConns, id)
+		delete(nt.remoteConnPeer, id)
 	}
 	for k, c := range nt.remoteUDPs {
 		_ = c.Close()
@@ -125,7 +134,37 @@ func (nt *NetplayTunnel) Stop() {
 	nt.peerPub = nil
 	nt.peerName = ""
 	nt.listenAddr = ""
-	nt.mu.Unlock()
+}
+
+// RevokeDisallowedPeers closes any active tunnel or remote connections whose peer is no longer allowed.
+func (nt *NetplayTunnel) RevokeDisallowedPeers() {
+	if nt == nil || nt.node == nil {
+		return
+	}
+	nt.mu.Lock()
+	defer nt.mu.Unlock()
+	if nt.active && nt.peerPubHex != "" && !nt.node.IsPeerAllowed(nt.peerPubHex) {
+		nt.stopLocked()
+		return
+	}
+	for id, peerHex := range nt.remoteConnPeer {
+		if !nt.node.IsPeerAllowed(peerHex) {
+			if c := nt.remoteConns[id]; c != nil {
+				_ = c.Close()
+			}
+			delete(nt.remoteConns, id)
+			delete(nt.remoteConnPeer, id)
+		}
+	}
+	for key, uc := range nt.remoteUDPs {
+		peerHex := strings.SplitN(key, ":", 2)[0]
+		if !nt.node.IsPeerAllowed(peerHex) {
+			if uc != nil {
+				_ = uc.Close()
+			}
+			delete(nt.remoteUDPs, key)
+		}
+	}
 }
 
 // Status returns a snapshot of the tunnel's current state.
@@ -200,6 +239,9 @@ func (nt *NetplayTunnel) udpReadLoop(conn *net.UDPConn, peerPub ed25519.PublicKe
 }
 
 func (nt *NetplayTunnel) handleIncoming(fromPub ed25519.PublicKey, fromHex string, msgType byte, payload []byte) {
+	if nt.node == nil || !nt.node.IsPeerAllowed(fromHex) {
+		return
+	}
 	switch msgType {
 	case msgNetplayOpen:
 		id, _, err := decodeConnFrame(payload)
@@ -214,6 +256,7 @@ func (nt *NetplayTunnel) handleIncoming(fromPub ed25519.PublicKey, fromHex strin
 		}
 		nt.mu.Lock()
 		nt.remoteConns[id] = rc
+		nt.remoteConnPeer[id] = fromHex
 		nt.mu.Unlock()
 		go nt.pumpRemoteTCP(id, rc, fromPub)
 
@@ -246,6 +289,7 @@ func (nt *NetplayTunnel) handleIncoming(fromPub ed25519.PublicKey, fromHex strin
 		if c := nt.remoteConns[id]; c != nil {
 			_ = c.Close()
 			delete(nt.remoteConns, id)
+			delete(nt.remoteConnPeer, id)
 		}
 		nt.mu.Unlock()
 
@@ -301,6 +345,7 @@ func (nt *NetplayTunnel) pumpRemoteTCP(id uint32, conn net.Conn, fromPub ed25519
 		_ = conn.Close()
 		nt.mu.Lock()
 		delete(nt.remoteConns, id)
+		delete(nt.remoteConnPeer, id)
 		nt.mu.Unlock()
 		_ = nt.node.sendPacket(fromPub, msgNetplayTCPClose, encodeConnFrame(id, nil))
 	}()

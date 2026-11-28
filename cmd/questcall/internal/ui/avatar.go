@@ -88,6 +88,16 @@ var presetSprites = map[string][8]string{
 		"..GGGG..",
 		"........",
 	},
+	"group": {
+		".C....C.",
+		"CC.YY.CC",
+		"C.YYYY.C",
+		"..YKKY..",
+		".CCYYCC.",
+		"CCCCCCCC",
+		".CC..CC.",
+		"........",
+	},
 }
 
 var spriteColors = map[byte]color.RGBA{

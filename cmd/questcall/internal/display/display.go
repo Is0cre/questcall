@@ -19,6 +19,8 @@ const (
 	EventTalkDown
 	EventTalkUp
 	EventPlay
+	EventClipPrev
+	EventClipNext
 	EventPlayTogether
 	EventSetup
 	EventMockIncoming

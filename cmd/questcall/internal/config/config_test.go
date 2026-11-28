@@ -1,18 +1,23 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
 
 func TestSaveLoadConfigAndContacts(t *testing.T) {
 	dir := t.TempDir()
-	cfgPath := filepath.Join(dir, "config.json")
-	contactsPath := filepath.Join(dir, "contacts.json")
+	secureDir := filepath.Join(dir, "secure")
+	cfgPath := filepath.Join(secureDir, "config.json")
+	contactsPath := filepath.Join(secureDir, "contacts.json")
 
 	cfg, exists, err := LoadOrInitConfig(cfgPath)
 	if err != nil || exists {
 		t.Fatalf("LoadOrInitConfig missing = (%v, %v, %v)", exists, err, cfg.ProfileName)
+	}
+	if cfg.BroadcastLANName {
+		t.Fatal("expected BroadcastLANName to default to false")
 	}
 	if IsConfigured(cfg, nil) {
 		t.Fatal("expected unconfigured before token/contacts")
@@ -24,12 +29,18 @@ func TestSaveLoadConfigAndContacts(t *testing.T) {
 	if err := SaveConfig(cfgPath, cfg); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
 	}
+	if fi, err := os.Stat(secureDir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("secure dir mode = %v (err=%v), want 0700", fi.Mode().Perm(), err)
+	}
+	if fi, err := os.Stat(cfgPath); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("config.json mode = %v (err=%v), want 0600", fi.Mode().Perm(), err)
+	}
 
 	loaded, exists, err := LoadOrInitConfig(cfgPath)
 	if err != nil || !exists {
 		t.Fatalf("reload LoadOrInitConfig = (%v, %v)", exists, err)
 	}
-	if loaded.ProfileName != "Mira" || loaded.WebSetupPort != 8080 || loaded.NetplayPort != 55435 {
+	if loaded.ProfileName != "Mira" || loaded.WebSetupPort != 8080 || loaded.NetplayPort != 55435 || loaded.BroadcastLANName {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
 	}
 
@@ -39,6 +50,9 @@ func TestSaveLoadConfigAndContacts(t *testing.T) {
 	}
 	if err := SaveContacts(contactsPath, contacts); err != nil {
 		t.Fatalf("SaveContacts: %v", err)
+	}
+	if fi, err := os.Stat(contactsPath); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("contacts.json mode = %v (err=%v), want 0600", fi.Mode().Perm(), err)
 	}
 	loadedContacts, err := LoadContacts(contactsPath)
 	if err != nil {

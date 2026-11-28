@@ -30,12 +30,18 @@ const (
 	keyB         = 48
 	keyM         = 50
 	keySpace     = 57
-	keyLeft      = 105
-	keyRight     = 106
-	btnSouth     = 304 // B on X55 retrogame_joypad
-	btnEast      = 305 // A on X55 retrogame_joypad
-	btnNorth     = 307 // Y on retrogame_joypad
-	btnSelect    = 314
+	keyLeft       = 105
+	keyRight      = 106
+	keyLeftBrace  = 26
+	keyRightBrace = 27
+	keyPageUp     = 104
+	keyPageDown   = 109
+	btnSouth      = 304 // B on X55 retrogame_joypad
+	btnEast       = 305 // A on X55 retrogame_joypad
+	btnNorth      = 307 // Y on retrogame_joypad
+	btnTL         = 310 // LB shoulder button
+	btnTR         = 311 // RB shoulder button
+	btnSelect     = 314
 	btnStart     = 315
 	btnDpadLeft  = 546
 	btnDpadRight = 547
@@ -183,6 +189,14 @@ func (r *evdevReader) handleKey(code uint16, val int32) {
 	case playBtn, keyB, keyEnter:
 		if val == 1 {
 			r.emit(EventPlay)
+		}
+	case btnTL, keyLeftBrace, keyPageUp:
+		if val == 1 {
+			r.emit(EventClipPrev)
+		}
+	case btnTR, keyRightBrace, keyPageDown:
+		if val == 1 {
+			r.emit(EventClipNext)
 		}
 	case btnNorth, keyY:
 		if val == 1 {

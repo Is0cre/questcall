@@ -22,6 +22,10 @@ const (
 	wlSeatCapabilityKeybd = uint32(2)
 	wlKeyStateReleased    = uint32(0)
 	wlKeyStatePressed     = uint32(1)
+	wlKeyLeftBrace        = uint32(26)
+	wlKeyRightBrace       = uint32(27)
+	wlKeyPageUp           = uint32(104)
+	wlKeyPageDown         = uint32(109)
 )
 
 // WaylandBackend is a pure-Go Wayland SHM fullscreen client with native wl_keyboard input.
@@ -349,6 +353,14 @@ func (wb *WaylandBackend) handleWaylandKey(key, state uint32) {
 	case keyB, keyEnter:
 		if state == wlKeyStatePressed {
 			wb.emitEvent(EventPlay)
+		}
+	case wlKeyLeftBrace, wlKeyPageUp:
+		if state == wlKeyStatePressed {
+			wb.emitEvent(EventClipPrev)
+		}
+	case wlKeyRightBrace, wlKeyPageDown:
+		if state == wlKeyStatePressed {
+			wb.emitEvent(EventClipNext)
 		}
 	case keyY:
 		if state == wlKeyStatePressed {

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Is0cre/questcall/cmd/questcall/internal/config"
@@ -34,6 +35,8 @@ type MeshController interface {
 	PingPeer(pubHex string) error
 	PeerPresence(pubHex string) mesh.Presence
 	UpdateProfile(name, avatar string)
+	SetBroadcastLANName(enabled bool)
+	SetGroupConfig(enabled bool, memberKeys []string)
 }
 
 // Options configures the embedded Admin Setup HTTP server.
@@ -52,13 +55,15 @@ type Options struct {
 
 // Server serves the mobile-friendly Admin Setup web interface over HTTP.
 type Server struct {
-	opts     Options
-	mu       sync.Mutex
-	cfg      config.Config
-	contacts []config.Contact
-	mux      *http.ServeMux
-	httpSrv  *http.Server
-	ln       net.Listener
+	opts         Options
+	mu           sync.Mutex
+	cfg          config.Config
+	contacts     []config.Contact
+	mux          *http.ServeMux
+	handler      http.Handler
+	httpSrv      *http.Server
+	ln           net.Listener
+	lastActivity atomic.Int64
 }
 
 // NewServer constructs a configured Admin Setup HTTP server.
@@ -102,6 +107,7 @@ func NewServer(opts Options) (*Server, error) {
 	})
 
 	s.mux.HandleFunc("/api/status", s.handleStatus)
+	s.mux.HandleFunc("/api/config", s.handleConfig)
 	s.mux.HandleFunc("/api/profile", s.handleProfile)
 	s.mux.HandleFunc("/api/test-bot", s.handleTestBot)
 	s.mux.HandleFunc("/api/discover-chat", s.handleDiscoverChat)
@@ -111,39 +117,79 @@ func NewServer(opts Options) (*Server, error) {
 	s.mux.HandleFunc("/api/pair", s.handlePair)
 	s.mux.HandleFunc("/api/lan-pair", s.handleLANPair)
 
+	s.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.touchActivity()
+		s.mux.ServeHTTP(w, r)
+	})
+
 	return s, nil
+}
+
+func (s *Server) touchActivity() {
+	s.lastActivity.Store(time.Now().UnixNano())
+}
+
+// LastActivity returns the timestamp when the setup server was last started or accessed.
+func (s *Server) LastActivity() time.Time {
+	ns := s.lastActivity.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
+
+// IsRunning reports whether the Admin Setup HTTP listener is currently active.
+func (s *Server) IsRunning() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.httpSrv != nil
 }
 
 // Handler returns the HTTP handler for httptest and embedded serving.
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return s.handler
 }
 
 // Start binds the TCP port and starts serving the setup UI asynchronously.
 func (s *Server) Start() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.httpSrv != nil && s.ln != nil {
+		return s.ln.Addr().String(), nil
+	}
 	ln, err := net.Listen("tcp", s.opts.ListenAddr)
 	if err != nil {
 		return "", err
 	}
-	s.ln = ln
-	s.httpSrv = &http.Server{
-		Handler:           s.mux,
+	srv := &http.Server{
+		Handler:           s.handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	s.ln = ln
+	s.httpSrv = srv
+	s.touchActivity()
 	go func() {
-		_ = s.httpSrv.Serve(ln)
+		_ = srv.Serve(ln)
 	}()
 	return ln.Addr().String(), nil
 }
 
-// Close shuts down the HTTP server if started.
+// Close shuts down the HTTP server if started so the port is closed cleanly.
 func (s *Server) Close() error {
-	if s == nil || s.httpSrv == nil {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	srv := s.httpSrv
+	s.httpSrv = nil
+	s.ln = nil
+	s.mu.Unlock()
+	if srv == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	return s.httpSrv.Shutdown(ctx)
+	return srv.Shutdown(ctx)
 }
 
 func (s *Server) telegramClient(token string) (*relay.Client, error) {
@@ -200,12 +246,19 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	groupMembers := append([]string(nil), cfg.GroupMembers...)
+	if groupMembers == nil {
+		groupMembers = []string{}
+	}
 	resp := map[string]any{
-		"profile_name":   cfg.ProfileName,
-		"profile_avatar": cfg.ProfileAvatar,
-		"has_bot_token":  strings.TrimSpace(cfg.BotToken) != "" && cfg.BotToken != "REPLACE_WITH_YOUR_TELEGRAM_BOT_TOKEN",
-		"setup_url":      fmt.Sprintf("http://%s:%d", mesh.DetectLANIP(), cfg.WebSetupPort),
-		"contacts":       cview,
+		"profile_name":       cfg.ProfileName,
+		"profile_avatar":     cfg.ProfileAvatar,
+		"broadcast_lan_name": cfg.BroadcastLANName,
+		"group_chat_enabled": cfg.GroupChatEnabled,
+		"group_members":      groupMembers,
+		"has_bot_token":      strings.TrimSpace(cfg.BotToken) != "" && cfg.BotToken != "REPLACE_WITH_YOUR_TELEGRAM_BOT_TOKEN",
+		"setup_url":          fmt.Sprintf("http://%s:%d", mesh.DetectLANIP(), cfg.WebSetupPort),
+		"contacts":           cview,
 	}
 	if s.opts.Mesh != nil {
 		resp["public_key"] = s.opts.Mesh.PublicKeyHex()
@@ -223,8 +276,9 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ProfileName   string `json:"profile_name"`
-		ProfileAvatar string `json:"profile_avatar"`
+		ProfileName      string `json:"profile_name"`
+		ProfileAvatar    string `json:"profile_avatar"`
+		BroadcastLANName *bool  `json:"broadcast_lan_name,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
@@ -241,6 +295,9 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.ProfileAvatar) != "" {
 		s.cfg.ProfileAvatar = strings.TrimSpace(req.ProfileAvatar)
 	}
+	if req.BroadcastLANName != nil {
+		s.cfg.BroadcastLANName = *req.BroadcastLANName
+	}
 	cfg := s.cfg
 	contacts := append([]config.Contact(nil), s.contacts...)
 	s.mu.Unlock()
@@ -253,6 +310,95 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		s.mu.Lock()
+		cfg := s.cfg
+		s.mu.Unlock()
+		groupMembers := append([]string(nil), cfg.GroupMembers...)
+		if groupMembers == nil {
+			groupMembers = []string{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"profile_name":       cfg.ProfileName,
+			"profile_avatar":     cfg.ProfileAvatar,
+			"broadcast_lan_name": cfg.BroadcastLANName,
+			"enable_multicast":   cfg.EnableMulticast,
+			"group_chat_enabled": cfg.GroupChatEnabled,
+			"group_members":      groupMembers,
+			"web_setup_port":     cfg.WebSetupPort,
+			"netplay_port":       cfg.NetplayPort,
+			"has_bot_token":      strings.TrimSpace(cfg.BotToken) != "" && cfg.BotToken != "REPLACE_WITH_YOUR_TELEGRAM_BOT_TOKEN",
+		})
+
+	case http.MethodPost:
+		var req struct {
+			GroupChatEnabled *bool     `json:"group_chat_enabled"`
+			GroupMembers     *[]string `json:"group_members"`
+			BroadcastLANName *bool     `json:"broadcast_lan_name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid json")
+			return
+		}
+
+		s.mu.Lock()
+		if req.GroupMembers != nil {
+			normalized := config.NormalizeGroupMembers(*req.GroupMembers)
+			paired := make(map[string]struct{}, len(s.contacts))
+			for _, c := range s.contacts {
+				if pk := strings.ToLower(strings.TrimSpace(c.PublicKey)); pk != "" {
+					paired[pk] = struct{}{}
+				}
+			}
+			for _, k := range normalized {
+				if _, err := mesh.ParsePublicKeyHex(k); err != nil {
+					s.mu.Unlock()
+					writeErr(w, http.StatusBadRequest, fmt.Sprintf("invalid group member key %q", k))
+					return
+				}
+				if _, ok := paired[k]; !ok {
+					s.mu.Unlock()
+					writeErr(w, http.StatusBadRequest, fmt.Sprintf("group member %q is not in paired contacts", k))
+					return
+				}
+			}
+			s.cfg.GroupMembers = normalized
+		}
+		if req.GroupChatEnabled != nil {
+			s.cfg.GroupChatEnabled = *req.GroupChatEnabled
+		}
+		if req.BroadcastLANName != nil {
+			s.cfg.BroadcastLANName = *req.BroadcastLANName
+		}
+		cfg := s.cfg
+		contacts := append([]config.Contact(nil), s.contacts...)
+		s.mu.Unlock()
+
+		if s.opts.Mesh != nil {
+			s.opts.Mesh.SetBroadcastLANName(cfg.BroadcastLANName)
+			s.opts.Mesh.SetGroupConfig(cfg.GroupChatEnabled, cfg.GroupMembers)
+		}
+		if err := s.persistLockedCopy(cfg, contacts); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		outMembers := append([]string(nil), cfg.GroupMembers...)
+		if outMembers == nil {
+			outMembers = []string{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                 true,
+			"group_chat_enabled": cfg.GroupChatEnabled,
+			"group_members":      outMembers,
+		})
+
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
 }
 
 func (s *Server) handleTestBot(w http.ResponseWriter, r *http.Request) {
@@ -383,20 +529,36 @@ func (s *Server) handleDeleteContact(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	filtered := make([]config.Contact, 0, len(s.contacts))
+	removedKeys := make(map[string]struct{})
 	for _, c := range s.contacts {
 		matchChat := req.ChatID != 0 && c.ChatID == req.ChatID
 		matchPeer := pub != "" && strings.ToLower(c.PublicKey) == pub
 		matchName := req.ChatID == 0 && pub == "" && c.Name == req.Name
 		if matchChat || matchPeer || matchName {
+			if pk := strings.ToLower(strings.TrimSpace(c.PublicKey)); pk != "" {
+				removedKeys[pk] = struct{}{}
+			}
 			continue
 		}
 		filtered = append(filtered, c)
 	}
 	s.contacts = filtered
+	if len(removedKeys) > 0 && len(s.cfg.GroupMembers) > 0 {
+		kept := make([]string, 0, len(s.cfg.GroupMembers))
+		for _, k := range config.NormalizeGroupMembers(s.cfg.GroupMembers) {
+			if _, removed := removedKeys[k]; !removed {
+				kept = append(kept, k)
+			}
+		}
+		s.cfg.GroupMembers = kept
+	}
 	cfg := s.cfg
 	contacts := append([]config.Contact(nil), s.contacts...)
 	s.mu.Unlock()
 
+	if s.opts.Mesh != nil {
+		s.opts.Mesh.SetGroupConfig(cfg.GroupChatEnabled, cfg.GroupMembers)
+	}
 	if err := s.persistLockedCopy(cfg, contacts); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

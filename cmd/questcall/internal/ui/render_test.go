@@ -60,8 +60,8 @@ func TestAvatarLoadAndPresets(t *testing.T) {
 
 func TestRenderFrameStatesAndResolutions(t *testing.T) {
 	contacts := []ContactView{
-		{Name: "Daddy", ChatID: 1, Avatar: LoadOrGenerateAvatar("Daddy", "preset:knight", AvatarSize), Unread: 2, HasMessage: true},
-		{Name: "Alex", PublicKey: "abcd", IsHandheld: true, Presence: "LAN", Avatar: LoadOrGenerateAvatar("Alex", "preset:astronaut", AvatarSize)},
+		{Name: "Daddy", ChatID: 1, Avatar: LoadOrGenerateAvatar("Daddy", "preset:knight", AvatarSize), Unread: 2, HasMessage: true, ClipIndex: 3, ClipTotal: 10},
+		{Name: "Alex", PublicKey: "abcd", IsHandheld: true, Presence: "LAN", Avatar: LoadOrGenerateAvatar("Alex", "preset:astronaut", AvatarSize), Unread: 1, HasMessage: true, ClipIndex: 1, ClipTotal: 4},
 		{Name: "Sam", PublicKey: "ef01", IsHandheld: true, Presence: "MESH", Avatar: LoadOrGenerateAvatar("Sam", "preset:robot", AvatarSize)},
 		{Name: "Mom", ChatID: 2, Avatar: LoadOrGenerateAvatar("Mom", "preset:fox", AvatarSize)},
 	}

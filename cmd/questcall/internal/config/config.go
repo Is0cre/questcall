@@ -4,10 +4,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+// GroupQueueKey is the reserved inbox/outbox key for the local Group Voice Channel.
+// QueueKey() only produces values in [-math.MaxInt64, -1] for mesh peers, so math.MinInt64 cannot collide.
+const GroupQueueKey int64 = math.MinInt64
 
 // Config holds runtime configuration for QuestCall.
 type Config struct {
@@ -20,6 +25,9 @@ type Config struct {
 	DeviceKeyPath       string   `json:"device_key_path,omitempty"`
 	YggdrasilPeers      []string `json:"yggdrasil_peers,omitempty"`
 	EnableMulticast     bool     `json:"enable_multicast"`
+	BroadcastLANName    bool     `json:"broadcast_lan_name"`
+	GroupChatEnabled    bool     `json:"group_chat_enabled"`
+	GroupMembers        []string `json:"group_members,omitempty"`
 	WebSetupPort        int      `json:"web_setup_port,omitempty"`
 	NetplayPort         int      `json:"netplay_port,omitempty"`
 	RetroArchCmd        string   `json:"retroarch_cmd,omitempty"`
@@ -133,6 +141,54 @@ func (c *Config) ApplyDefaults() {
 	if c.WiFiInterface == "" {
 		c.WiFiInterface = def.WiFiInterface
 	}
+	c.GroupMembers = NormalizeGroupMembers(c.GroupMembers)
+}
+
+// NormalizeGroupMembers trims, lowercases, and deduplicates peer public keys while preserving order.
+func NormalizeGroupMembers(keys []string) []string {
+	if len(keys) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(keys))
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		norm := strings.ToLower(strings.TrimSpace(k))
+		if norm == "" {
+			continue
+		}
+		if _, ok := seen[norm]; ok {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// AuthorizedGroupContacts returns paired handheld contacts listed in GroupMembers when GroupChatEnabled is true.
+func (c Config) AuthorizedGroupContacts(contacts []Contact) []Contact {
+	if !c.GroupChatEnabled || len(c.GroupMembers) == 0 {
+		return nil
+	}
+	allowed := make(map[string]struct{}, len(c.GroupMembers))
+	for _, k := range NormalizeGroupMembers(c.GroupMembers) {
+		allowed[k] = struct{}{}
+	}
+	var members []Contact
+	for _, ct := range contacts {
+		pk := strings.ToLower(strings.TrimSpace(ct.PublicKey))
+		if pk == "" {
+			continue
+		}
+		if _, ok := allowed[pk]; ok {
+			ct.PublicKey = pk
+			members = append(members, ct)
+		}
+	}
+	return members
 }
 
 // LoadConfig reads and validates config JSON from path.
@@ -223,7 +279,7 @@ func SaveContacts(path string, contacts []Contact) error {
 	if contacts == nil {
 		contacts = []Contact{}
 	}
-	return writeJSONAtomic(path, contacts, 0o644)
+	return writeJSONAtomic(path, contacts, 0o600)
 }
 
 // IsConfigured reports whether the device has at least one usable contact or configured Telegram bot.
@@ -251,7 +307,7 @@ func writeJSONAtomic(path string, v any, mode os.FileMode) error {
 		return err
 	}
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(dir, ".tmp-*")

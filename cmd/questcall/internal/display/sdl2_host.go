@@ -177,6 +177,14 @@ func (s *SDL2Backend) handleSDLEvent(ev *C.SDL_Event) {
 			if pressed {
 				s.emit(EventPlay)
 			}
+		case C.SDLK_LEFTBRACKET, C.SDLK_PAGEUP:
+			if pressed {
+				s.emit(EventClipPrev)
+			}
+		case C.SDLK_RIGHTBRACKET, C.SDLK_PAGEDOWN:
+			if pressed {
+				s.emit(EventClipNext)
+			}
 		case C.SDLK_y:
 			if pressed {
 				s.emit(EventPlayTogether)
@@ -225,6 +233,14 @@ func (s *SDL2Backend) handleSDLEvent(ev *C.SDL_Event) {
 		case playBtn:
 			if pressed {
 				s.emit(EventPlay)
+			}
+		case C.SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
+			if pressed {
+				s.emit(EventClipPrev)
+			}
+		case C.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+			if pressed {
+				s.emit(EventClipNext)
 			}
 		case C.SDL_CONTROLLER_BUTTON_Y:
 			if pressed {

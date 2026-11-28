@@ -50,6 +50,7 @@ type voiceStartPacket struct {
 	TotalChunks uint32
 	DurationSec uint16
 	Ext         string
+	IsGroup     bool
 }
 
 type voiceChunkPacket struct {
@@ -138,6 +139,9 @@ func encodeVoiceStart(p voiceStartPacket) []byte {
 	_ = binary.Write(&buf, binary.BigEndian, p.TotalChunks)
 	_ = binary.Write(&buf, binary.BigEndian, p.DurationSec)
 	writeShortString(&buf, p.Ext)
+	if p.IsGroup {
+		buf.WriteByte(1)
+	}
 	return buf.Bytes()
 }
 
@@ -164,6 +168,12 @@ func decodeVoiceStart(data []byte) (voiceStartPacket, error) {
 		return voiceStartPacket{}, err
 	}
 	p.Ext = ext
+	if r.Len() > 0 {
+		flag, err := r.ReadByte()
+		if err == nil && (flag&0x01) != 0 {
+			p.IsGroup = true
+		}
+	}
 	return p, nil
 }
 

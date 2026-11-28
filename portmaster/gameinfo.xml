@@ -3,7 +3,7 @@
   <game>
     <path>./QuestCall.sh</path>
     <name>QuestCall</name>
-    <desc>Kid-safe handheld walkie-talkie and P2P RetroArch Netplay messenger powered by embedded Yggdrasil mesh networking, LAN peering, Telegram fallback, and QR-code Admin Setup.</desc>
+    <desc>QuestCall v0.2.0: Kid-safe handheld walkie-talkie and P2P RetroArch Netplay messenger powered by embedded Yggdrasil mesh networking, LAN peering, per-contact 10-clip voice cache, opt-in Group Voice Channel, Telegram fallback, and QR-code Admin Setup.</desc>
     <image>./questcall/cover.png</image>
     <developer>questcall.online</developer>
     <publisher>questcall.online</publisher>

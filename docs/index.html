@@ -27,28 +27,28 @@
     <main>
       <!-- Hero Handheld Screen -->
       <section id="title-screen" class="handheld-frame" aria-label="QuestCall handheld title screen">
-        <div class="bezel-top">
-          <div class="speaker-vents" aria-hidden="true">
-            <span></span><span></span><span></span><span></span><span></span>
-          </div>
-          <span class="bezel-label">PORTABLE MESH COMMUNICATOR</span>
-          <div class="bezel-leds" aria-hidden="true">
-            <span class="led-label"><i class="led led-amber"></i>WIFI</span>
-            <span class="led-label"><i class="led led-green"></i>PWR</span>
-          </div>
-        </div>
-
         <div class="crt-viewport">
-          <img class="hero-art" src="assets/hero.png" width="960" height="540" alt="Pixel-art hero holding a glowing communication crystal under a starry night sky">
-          <div class="hero-scrim" aria-hidden="true"></div>
           <div class="scanlines" aria-hidden="true"></div>
 
           <div class="viewport-content">
-            <div class="hero-left">
+            <aside class="hero-portrait-card rpg-box" aria-label="Hero character card: Mira">
+              <div class="portrait-frame">
+                <img class="mira-portrait" src="assets/mira-hero.png" width="600" height="540" alt="Mira 16-bit pixel-art hero holding the glowing QuestCall communication crystal">
+              </div>
+              <div class="portrait-nameplate">
+                <div>
+                  <div class="hero-name">MIRA</div>
+                  <div class="hero-role">SIGNAL KEEPER</div>
+                </div>
+                <span class="portrait-online">ONLINE</span>
+              </div>
+            </aside>
+
+            <div class="hero-main">
               <div class="hero-title-row">
-                <img class="cover-icon" src="assets/cover.png" width="84" height="84" alt="QuestCall pixel walkie-talkie emblem">
+                <img class="cover-icon" src="assets/cover.png" width="52" height="52" alt="QuestCall pixel walkie-talkie emblem">
                 <div class="title-plaque">
-                  <div class="domain-chip">QUESTCALL.ONLINE · OPEN SOURCE (GPL-3.0)</div>
+                  <div class="domain-chip">QUESTCALL.ONLINE · GPL-3.0</div>
                   <h1>QUESTCALL</h1>
                   <p class="tagline">Zero-config P2P walkie-talkie, encrypted Yggdrasil mesh &amp; RetroArch Netplay tunnel for Linux handhelds.</p>
                   <div class="eq-strip" id="heroEq" aria-hidden="true">
@@ -85,31 +85,13 @@
                     <span class="meta">SPONSORS</span>
                   </a>
                 </nav>
+                <div class="menu-footer-hints">
+                  <span>D-PAD / WS: MOVE</span>
+                  <span>ENTER / SPACE / A: SELECT</span>
+                  <span>M: SOUND</span>
+                </div>
               </div>
             </div>
-
-            <aside class="hero-portrait-card rpg-box" aria-label="Hero character card: Mira">
-              <div class="portrait-head">
-                <span class="portrait-tag">HERO · SIGNAL KEEPER</span>
-                <span class="portrait-lv">LV.16</span>
-              </div>
-              <div class="portrait-frame">
-                <img class="mira-portrait" src="assets/mira-hero.png" width="600" height="540" alt="Mira 16-bit pixel-art hero holding the glowing QuestCall communication crystal">
-              </div>
-              <div class="portrait-nameplate">
-                <div>
-                  <div class="hero-name">MIRA</div>
-                  <div class="hero-role">CRYSTAL MESH LINK</div>
-                </div>
-                <span class="portrait-online"><i class="led led-green" aria-hidden="true"></i>ONLINE</span>
-              </div>
-            </aside>
-          </div>
-
-          <div class="prompt-strip">
-            <span>D-PAD / WS: MOVE</span>
-            <span>ENTER / SPACE / A: SELECT</span>
-            <span>M: SOUND</span>
           </div>
         </div>
       </section>

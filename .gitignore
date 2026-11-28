@@ -1,0 +1,32 @@
+# Build, packaging & unpacked firmware artifacts
+work/
+build/
+dist/
+*.img
+*.img.gz
+*.tar.gz
+*.zip
+
+# Generated/staged binaries
+overlay/storage/bin/questcall
+overlay/storage/.config/questcall/questcall
+overlay/storage/roms/ports/questcall/questcall
+
+# Runtime keys, configs & secrets
+device_key.json
+config.json
+contacts.json
+.env
+*.env
+*.key
+*.pem
+wg0.conf
+authorized_keys
+
+# Local personal device overlay & firmware tooling (kept out of public repo)
+overlay/
+docs/rootfs-inspection.md
+scripts/make_splash.sh
+scripts/package_overlay.sh
+scripts/run_qemu_vm.sh
+scripts/unpack_image.sh

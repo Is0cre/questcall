@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run unit tests
+        run: go test -count=1 ./cmd/questcall/...
+
+      - name: Build static arm64 binary
+        run: make build-arm64
+
+      - name: Package PortMaster Ready-to-Run archive
+        run: make package-portmaster
+
+      - name: Upload PortMaster RTR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: questcall-portmaster-rtr
+          path: dist/questcall-portmaster-rtr.zip

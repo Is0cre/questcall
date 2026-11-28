@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QuestCall Admin Setup</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="container">
+    <header class="hero">
+      <div class="badge">QUESTCALL.ONLINE</div>
+      <h1>Admin Setup</h1>
+      <p class="subtitle">Zero-bloat walkie-talkie &amp; mesh Netplay setup</p>
+      <div class="device-meta" id="deviceMeta">Loading device info...</div>
+    </header>
+
+    <section class="card">
+      <h2><span class="step">1</span> Device Profile</h2>
+      <div class="field">
+        <label for="profileName">Display Name</label>
+        <input id="profileName" type="text" maxlength="24" placeholder="e.g. Alex">
+      </div>
+      <div class="field">
+        <label>16-Bit Pixel Avatar</label>
+        <div class="avatar-grid" id="avatarGrid"></div>
+      </div>
+      <div class="actions">
+        <button class="btn primary" id="saveProfileBtn" type="button">Save Profile</button>
+        <span class="status" id="profileStatus"></span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2><span class="step">2</span> Telegram Link</h2>
+      <ol class="guide">
+        <li>Open <strong>@BotFather</strong> in Telegram, send <code>/newbot</code>, and copy the Bot Token below.</li>
+        <li>Open your new bot in Telegram so it is ready to receive your greeting.</li>
+        <li>Tap <strong>Listen for /start</strong>, then send <code>/start</code> to your bot from each family member's phone.</li>
+      </ol>
+      <div class="field">
+        <label for="botToken">Telegram Bot Token</label>
+        <input id="botToken" type="password" autocomplete="off" placeholder="123456789:ABCdef...">
+      </div>
+      <div class="actions">
+        <button class="btn" id="testBotBtn" type="button">Test Bot Token</button>
+        <button class="btn primary" id="discoverBtn" type="button">Listen for /start (30s)</button>
+      </div>
+      <div class="status" id="botStatus"></div>
+
+      <div class="discovered hidden" id="discoveredBox">
+        <div>
+          <strong id="discName"></strong>
+          <span class="muted" id="discMeta"></span>
+        </div>
+        <div class="row-inline">
+          <input id="parentNick" type="text" maxlength="20" placeholder="Display name (e.g. Mom)">
+          <button class="btn primary" id="addParentBtn" type="button">Add Contact</button>
+        </div>
+      </div>
+
+      <h3>Saved Contacts</h3>
+      <ul class="list" id="contactsList"></ul>
+    </section>
+
+    <section class="card">
+      <h2><span class="step">3</span> Pair a Friend's Handheld</h2>
+      <div class="subsection">
+        <div class="subhead">
+          <h3>Same Wi-Fi (4-Digit PIN)</h3>
+          <button class="btn small" id="refreshNearbyBtn" type="button">Refresh</button>
+        </div>
+        <p class="muted">This handheld's Pair PIN: <strong class="pin" id="myPin">----</strong></p>
+        <ul class="list" id="nearbyList"></ul>
+      </div>
+
+      <div class="subsection">
+        <h3>Remote Friend (Invite Link)</h3>
+        <label for="myInviteLink">Share this link with a friend's handheld</label>
+        <div class="row-inline">
+          <input id="myInviteLink" type="text" readonly>
+          <button class="btn" id="copyInviteBtn" type="button">Copy</button>
+          <button class="btn primary" id="shareInviteBtn" type="button">Share</button>
+        </div>
+        <div class="field mt">
+          <label for="friendLink">Or paste a friend's invite link (<code>questcall://pair/...</code>)</label>
+          <input id="friendLink" type="text" placeholder="questcall://pair/<pubkey>@tcp://...">
+        </div>
+        <div class="row-inline">
+          <input id="friendName" type="text" maxlength="20" placeholder="Friend name (e.g. Leo)">
+          <button class="btn primary" id="pairLinkBtn" type="button">Add Friend</button>
+        </div>
+        <div class="status" id="pairStatus"></div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>QuestCall &middot; Open Source (GPL-3.0)</span>
+      <a href="https://github.com/Is0cre/questcall" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/sponsors/Is0cre" target="_blank" rel="noopener">Support via GitHub Sponsors</a>
+    </footer>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

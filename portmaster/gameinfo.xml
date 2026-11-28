@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<gameList>
+  <game>
+    <path>./QuestCall.sh</path>
+    <name>QuestCall</name>
+    <desc>Kid-safe handheld walkie-talkie and P2P RetroArch Netplay messenger powered by embedded Yggdrasil mesh networking, LAN peering, Telegram fallback, and QR-code Admin Setup.</desc>
+    <image>./questcall/cover.png</image>
+    <developer>questcall.online</developer>
+    <publisher>questcall.online</publisher>
+    <genre>Communication / Netplay</genre>
+    <players>1-4</players>
+  </game>
+</gameList>

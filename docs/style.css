@@ -208,7 +208,7 @@ body {
   box-shadow: inset 0 0 18px rgba(45, 212, 191, 0.18);
 }
 
-.mira-portrait {
+.hero-portrait {
   display: block;
   width: 100%;
   height: 100%;
@@ -766,6 +766,29 @@ kbd {
 .hw-badge.res {
   border-color: var(--teal);
   color: var(--teal);
+}
+
+.hw-badge.tech-link {
+  text-decoration: none;
+  border-color: var(--border-hi);
+  color: var(--teal);
+  transition: border-color 120ms, color 120ms;
+}
+
+.hw-badge.tech-link:hover,
+.hw-badge.tech-link:focus-visible {
+  border-color: var(--amber);
+  color: var(--amber);
+  outline: none;
+}
+
+.hw-badge.store-link {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+.badge-row.tech-links {
+  margin-bottom: 12px;
 }
 
 /* Split Download + Support */

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"image"
@@ -9,6 +10,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -23,7 +26,7 @@ import (
 )
 
 // Version identifies the QuestCall release version printed by --version.
-var Version = "v0.2.0"
+var Version = "v0.3.0"
 
 func main() {
 	var (
@@ -37,8 +40,10 @@ func main() {
 		heightFlag    = flag.Int("height", 0, "Override display/render height (e.g. 720 or 480)")
 		swapAB        = flag.Bool("swap-ab", false, "Swap A and B gamepad buttons")
 		debugInput    = flag.Bool("debug-input", false, "Log raw input events to stderr")
-		mockMode      = flag.Bool("mock", false, "Run in offline demo mode with mock contacts and audio")
-		setupModeFlag = flag.Bool("setup", false, "Start directly on the QR Admin Setup screen")
+		mockMode        = flag.Bool("mock", false, "Run in offline demo mode with mock contacts and audio")
+		daemonMode      = flag.Bool("daemon", false, "Run headless background daemon (Yggdrasil mesh, relay sync, and Netplay tunnel without display or gamepad input)")
+		netplayPeerFlag = flag.String("netplay-peer", "", "Paired handheld contact name or public key to expose via local Netplay tunnel in --daemon mode")
+		setupModeFlag   = flag.Bool("setup", false, "Start directly on the QR Admin Setup screen")
 		webPortFlag   = flag.Int("web-port", 0, "Override HTTP Admin Setup server port")
 		testTelegram  = flag.Bool("test-telegram", false, "Validate config.json/contacts.json via Telegram getMe and exit")
 		splashPath    = flag.String("splash", "", "Display a boot splash PNG and exit")
@@ -98,6 +103,21 @@ func main() {
 		return
 	}
 
+	if *daemonMode {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		if err := runDaemon(ctx, daemonOptions{
+			ConfigPath:      *cfgPath,
+			ContactsPath:    *contactsPath,
+			DataDirOverride: *dataDirFlag,
+			NetplayPeer:     *netplayPeerFlag,
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "ERROR daemon: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	cfg := config.DefaultConfig()
 	var contacts []config.Contact
 	if *mockMode {
@@ -140,18 +160,29 @@ func main() {
 		cfg.WebSetupPort = *webPortFlag
 	}
 
+	modeName := "ui"
+	if *mockMode {
+		modeName = "mock"
+	}
+	instanceLock, err := acquireUILockWithDaemonTakeover(cfg.DataDir, modeName)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR instance lock: %v\n", err)
+		os.Exit(1)
+	}
+
 	store, err := relay.Open(cfg.DataDir)
 	if err != nil {
+		_ = instanceLock.Release()
 		fmt.Fprintf(os.Stderr, "ERROR open queue: %v\n", err)
 		os.Exit(1)
 	}
 
 	backend, err := display.OpenBackendWithSize(*widthFlag, *heightFlag, cfg.Rotate, cfg.SwapAB, *debugInput, true)
 	if err != nil {
+		_ = instanceLock.Release()
 		fmt.Fprintf(os.Stderr, "ERROR open display: %v\n", err)
 		os.Exit(1)
 	}
-	defer backend.Close()
 
 	var tgClient *relay.Client
 	if !*mockMode && cfg.BotToken != "" && cfg.BotToken != "REPLACE_WITH_YOUR_TELEGRAM_BOT_TOKEN" {
@@ -163,43 +194,11 @@ func main() {
 	var meshNode *mesh.Node
 	var webSrv *websetup.Server
 	if !*mockMode {
-		id, idErr := mesh.LoadOrCreateIdentity(cfg.DeviceKeyPath)
-		if idErr != nil {
-			fmt.Fprintf(os.Stderr, "[mesh] identity disabled: %v\n", idErr)
+		meshNode, err = startMeshNode(cfg, contacts, store.InboxDir(), application.OnMeshVoice, true)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[mesh] yggdrasil disabled: %v\n", err)
 		} else {
-			peers := append([]string(nil), cfg.YggdrasilPeers...)
-			var allowedPeers []string
-			for _, c := range contacts {
-				if c.PeerURI != "" {
-					peers = append(peers, c.PeerURI)
-				}
-				if c.IsHandheld() {
-					allowedPeers = append(allowedPeers, c.PublicKey)
-				}
-			}
-			meshNode, err = mesh.NewNode(mesh.NodeConfig{
-				Identity:           id,
-				ProfileName:        cfg.ProfileName,
-				ProfileAvatar:      cfg.ProfileAvatar,
-				ListenAddrs:        []string{"tcp://0.0.0.0:0"},
-				Peers:              peers,
-				EnableMulticast:    cfg.EnableMulticast,
-				EnableLANDiscovery: true,
-				BroadcastLANName:   cfg.BroadcastLANName,
-				GroupChatEnabled:   cfg.GroupChatEnabled,
-				GroupMembers:       cfg.GroupMembers,
-				AllowedPeers:       allowedPeers,
-				WebSetupPort:       cfg.WebSetupPort,
-				NetplayTargetAddr:  fmt.Sprintf("127.0.0.1:%d", cfg.NetplayPort),
-				InboxDir:           store.InboxDir(),
-				OnVoiceReceived:    application.OnMeshVoice,
-			})
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "[mesh] yggdrasil disabled: %v\n", err)
-			} else {
-				defer meshNode.Close()
-				application.SetMesh(meshNode)
-			}
+			application.SetMesh(meshNode)
 		}
 
 		webSrv, err = websetup.NewServer(websetup.Options{
@@ -213,9 +212,29 @@ func main() {
 		})
 		if err == nil {
 			application.SetSetupServer(webSrv, 10*time.Minute)
-			defer webSrv.Close()
 		}
 	}
+
+	var closeOnce sync.Once
+	closeUISession := func() {
+		closeOnce.Do(func() {
+			if webSrv != nil {
+				_ = webSrv.Close()
+			}
+			if meshNode != nil {
+				_ = meshNode.Close()
+			}
+			if backend != nil {
+				_ = backend.Close()
+			}
+			if instanceLock != nil {
+				if relErr := instanceLock.Release(); relErr != nil {
+					fmt.Fprintf(os.Stderr, "[lock] release failed: %v\n", relErr)
+				}
+			}
+		})
+	}
+	defer closeUISession()
 
 	if *setupModeFlag || (!*mockMode && !config.IsConfigured(cfg, contacts)) {
 		application.SetSetupMode(true)
@@ -224,22 +243,202 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	var runErr error
 	if runner, ok := backend.(display.MainLoopRunner); ok {
-		var runErr error
 		runner.RunMainLoop(func() {
 			runErr = application.Run(ctx)
 		})
-		if runErr != nil {
-			fmt.Fprintf(os.Stderr, "ERROR: %v\n", runErr)
-			os.Exit(1)
-		}
-		return
+	} else {
+		runErr = application.Run(ctx)
 	}
-
-	if err := application.Run(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
+	if runErr != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: %v\n", runErr)
 		os.Exit(1)
 	}
+
+	if application.BackgroundRequested() {
+		if *mockMode {
+			fmt.Fprintf(os.Stderr, "[ui] background requested (ignored in --mock mode)\n")
+			return
+		}
+		netPeer := application.BackgroundNetplayPeer()
+		closeUISession()
+
+		exePath, exeErr := os.Executable()
+		if exeErr != nil || exePath == "" {
+			exePath = os.Args[0]
+		}
+		pid, logPath, spawnErr := spawnDetachedDaemon(exePath, *cfgPath, *contactsPath, cfg.DataDir, netPeer)
+		if spawnErr != nil {
+			fmt.Fprintf(os.Stderr, "ERROR launching background daemon: %v\n", spawnErr)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "[ui] switched to background daemon (pid=%d, log=%s)\n", pid, logPath)
+	}
+}
+
+func acquireUILockWithDaemonTakeover(dataDir, modeName string) (*relay.InstanceLock, error) {
+	lock, err := relay.AcquireInstanceLock(dataDir, modeName)
+	if err == nil {
+		return lock, nil
+	}
+	if !errors.Is(err, relay.ErrInstanceLocked) || modeName != "ui" {
+		return nil, err
+	}
+	info, rerr := relay.ReadInstanceLockInfo(dataDir)
+	if rerr != nil || info.Mode != "daemon" {
+		return nil, err
+	}
+	fmt.Fprintf(os.Stderr, "[ui] stopping background questcall daemon (pid=%d) for UI handoff...\n", info.PID)
+	_ = stopDaemonHolderIfMatching(dataDir, 4*time.Second)
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		lock2, err2 := relay.AcquireInstanceLock(dataDir, modeName)
+		if err2 == nil {
+			return lock2, nil
+		}
+		if !errors.Is(err2, relay.ErrInstanceLocked) {
+			return nil, err2
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return nil, err
+}
+
+type daemonOptions struct {
+	ConfigPath          string
+	ContactsPath        string
+	DataDirOverride     string
+	NetplayPeer         string
+	DisableLANDiscovery bool
+	MockAudio           bool
+	OnReady             func(daemonReadyInfo)
+}
+
+type daemonReadyInfo struct {
+	DataDir     string
+	LockPath    string
+	YggIPv6     string
+	PublicKey   string
+	NetplayAddr string
+}
+
+func startMeshNode(cfg config.Config, contacts []config.Contact, inboxDir string, onVoice func(mesh.IncomingVoice), enableLANDiscovery bool) (*mesh.Node, error) {
+	id, err := mesh.LoadOrCreateIdentity(cfg.DeviceKeyPath)
+	if err != nil {
+		return nil, fmt.Errorf("mesh identity: %w", err)
+	}
+	peers := append([]string(nil), cfg.YggdrasilPeers...)
+	var allowedPeers []string
+	for _, c := range contacts {
+		if c.PeerURI != "" {
+			peers = append(peers, c.PeerURI)
+		}
+		if c.IsHandheld() {
+			allowedPeers = append(allowedPeers, c.PublicKey)
+		}
+	}
+	netPort := cfg.NetplayPort
+	if netPort <= 0 {
+		netPort = mesh.DefaultNetplayPort
+	}
+	listenAddrs := []string{"tcp://0.0.0.0:0"}
+	if !enableLANDiscovery && !cfg.EnableMulticast && len(peers) == 0 {
+		listenAddrs = []string{"tcp://127.0.0.1:0"}
+	}
+	return mesh.NewNode(mesh.NodeConfig{
+		Identity:           id,
+		ProfileName:        cfg.ProfileName,
+		ProfileAvatar:      cfg.ProfileAvatar,
+		ListenAddrs:        listenAddrs,
+		Peers:              peers,
+		EnableMulticast:    cfg.EnableMulticast,
+		EnableLANDiscovery: enableLANDiscovery,
+		BroadcastLANName:   cfg.BroadcastLANName,
+		GroupChatEnabled:   cfg.GroupChatEnabled,
+		GroupMembers:       cfg.GroupMembers,
+		AllowedPeers:       allowedPeers,
+		WebSetupPort:       cfg.WebSetupPort,
+		NetplayTargetAddr:  fmt.Sprintf("127.0.0.1:%d", netPort),
+		InboxDir:           inboxDir,
+		OnVoiceReceived:    onVoice,
+	})
+}
+
+func runDaemon(ctx context.Context, opts daemonOptions) error {
+	cfg, _, err := config.LoadOrInitConfig(opts.ConfigPath)
+	if err != nil {
+		return err
+	}
+	contacts, err := config.LoadContactsOptional(opts.ContactsPath)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(opts.DataDirOverride) != "" {
+		cfg.DataDir = opts.DataDirOverride
+		cfg.DeviceKeyPath = filepath.Join(cfg.DataDir, "device_key.json")
+	}
+
+	instanceLock, err := relay.AcquireInstanceLock(cfg.DataDir, "daemon")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if relErr := instanceLock.Release(); relErr != nil {
+			fmt.Fprintf(os.Stderr, "[daemon] lock release failed: %v\n", relErr)
+		}
+	}()
+
+	store, err := relay.Open(cfg.DataDir)
+	if err != nil {
+		return fmt.Errorf("open queue: %w", err)
+	}
+
+	var tgClient *relay.Client
+	if cfg.BotToken != "" && cfg.BotToken != "REPLACE_WITH_YOUR_TELEGRAM_BOT_TOKEN" {
+		tgClient = relay.NewClient(cfg.BotToken)
+	}
+
+	daemonApp := app.NewDaemonWithChime(cfg, contacts, store, tgClient, opts.MockAudio)
+
+	meshNode, err := startMeshNode(cfg, contacts, store.InboxDir(), daemonApp.OnMeshVoice, !opts.DisableLANDiscovery)
+	if err != nil {
+		return err
+	}
+	defer meshNode.Close()
+	daemonApp.SetMesh(meshNode)
+
+	netPort := cfg.NetplayPort
+	if netPort <= 0 {
+		netPort = mesh.DefaultNetplayPort
+	}
+	netplayBound := ""
+	if strings.TrimSpace(opts.NetplayPeer) != "" {
+		boundAddr, nerr := daemonApp.StartNetplayPeer(opts.NetplayPeer)
+		if nerr != nil {
+			return fmt.Errorf("start netplay tunnel: %w", nerr)
+		}
+		netplayBound = boundAddr
+		fmt.Fprintf(os.Stderr, "[daemon] netplay client tunnel listening on %s (peer=%s)\n", boundAddr, strings.TrimSpace(opts.NetplayPeer))
+	}
+
+	fmt.Fprintf(os.Stderr, "[daemon] QuestCall %s running (data-dir=%s, ipv6=%s, contacts=%d, netplay-target=127.0.0.1:%d)\n",
+		Version, cfg.DataDir, meshNode.YggIPv6(), len(contacts), netPort)
+
+	if opts.OnReady != nil {
+		opts.OnReady(daemonReadyInfo{
+			DataDir:     cfg.DataDir,
+			LockPath:    instanceLock.Path(),
+			YggIPv6:     meshNode.YggIPv6(),
+			PublicKey:   meshNode.PublicKeyHex(),
+			NetplayAddr: netplayBound,
+		})
+	}
+
+	err = daemonApp.RunDaemon(ctx)
+	fmt.Fprintf(os.Stderr, "[daemon] shutdown complete\n")
+	return err
 }
 
 func runTestTelegram(cfgPath, contactsPath string) error {

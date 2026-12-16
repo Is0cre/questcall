@@ -61,6 +61,7 @@ type App struct {
 	width    int
 	height   int
 	mock     bool
+	daemon   bool
 
 	mu               sync.Mutex
 	selected         int
@@ -78,10 +79,15 @@ type App struct {
 	setupQR          *ui.QRCode
 	mockNetplay      bool
 	lastPres         map[string]mesh.Presence
-	clipSelection    map[int64]int64
-	txTrigger        chan struct{}
-	dirtyCh          chan struct{}
-	netplayCmdOnce   bool
+	clipSelection         map[int64]int64
+	clipMenuOpen          bool
+	playingQueueKey       int64
+	playingMsgID          int64
+	txTrigger             chan struct{}
+	dirtyCh               chan struct{}
+	netplayCmdOnce        bool
+	backgroundRequested   bool
+	backgroundNetplayPeer string
 }
 
 // New constructs an App instance with optional Telegram client.
@@ -219,6 +225,9 @@ func (a *App) UpdateConfig(cfg config.Config, contacts []config.Contact) {
 	a.mu.Lock()
 	a.cfg = cfg
 	a.applyContactsLocked(contacts)
+	if a.rec != nil {
+		a.rec.SetCaptureDevice(cfg.AudioCaptureDevice)
+	}
 	if !a.mock && strings.TrimSpace(cfg.BotToken) != "" && cfg.BotToken != "REPLACE_WITH_YOUR_TELEGRAM_BOT_TOKEN" {
 		if a.tg == nil || a.tg.Token != cfg.BotToken {
 			a.tg = relay.NewClient(cfg.BotToken)
@@ -274,6 +283,7 @@ func (a *App) OnMeshVoice(v mesh.IncomingVoice) {
 			ReceivedAt:  v.ReceivedAt,
 			Unread:      true,
 		})
+		a.notifyIncomingVoice()
 		a.setToast(fmt.Sprintf("GROUP: %s", strings.ToUpper(matched.Name)), 2500*time.Millisecond)
 		a.markDirty()
 		return
@@ -288,6 +298,7 @@ func (a *App) OnMeshVoice(v mesh.IncomingVoice) {
 		ReceivedAt:  v.ReceivedAt,
 		Unread:      true,
 	})
+	a.notifyIncomingVoice()
 	a.setToast(fmt.Sprintf("VOICE FROM %s", strings.ToUpper(matched.Name)), 2500*time.Millisecond)
 	a.markDirty()
 }
@@ -298,7 +309,10 @@ func (a *App) applyContactsLocked(contacts []config.Contact) {
 	a.allowed = make(map[int64]bool, len(a.contacts))
 	a.channels = make([]channelEntry, 0, len(a.contacts)+1)
 	for i, c := range a.contacts {
-		av := ui.LoadOrGenerateAvatar(c.Name, c.AvatarPath, ui.AvatarSize)
+		var av *image.RGBA
+		if !a.daemon {
+			av = ui.LoadOrGenerateAvatar(c.Name, c.AvatarPath, ui.AvatarSize)
+		}
 		a.avatars[i] = av
 		a.channels = append(a.channels, channelEntry{
 			contact: c,
@@ -309,7 +323,7 @@ func (a *App) applyContactsLocked(contacts []config.Contact) {
 		}
 	}
 	if groupMembers := a.cfg.AuthorizedGroupContacts(a.contacts); len(groupMembers) > 0 {
-		if a.groupAvatar == nil {
+		if !a.daemon && a.groupAvatar == nil {
 			a.groupAvatar = ui.LoadOrGenerateAvatar("GROUP", "preset:group", ui.AvatarSize)
 		}
 		a.channels = append(a.channels, channelEntry{
@@ -328,6 +342,9 @@ func (a *App) applyContactsLocked(contacts []config.Contact) {
 }
 
 func (a *App) refreshSetupQRLocked() {
+	if a.daemon {
+		return
+	}
 	port := a.cfg.WebSetupPort
 	if port <= 0 {
 		port = 8080
@@ -413,6 +430,11 @@ func (a *App) HandleEvent(ev display.Event) bool {
 		}
 		a.mu.Unlock()
 		if toggled {
+			a.mu.Lock()
+			if nextSetup {
+				a.clipMenuOpen = false
+			}
+			a.mu.Unlock()
 			a.syncSetupServer(nextSetup)
 			a.refreshSetupQRLocked()
 		}
@@ -420,7 +442,7 @@ func (a *App) HandleEvent(ev display.Event) bool {
 	case display.EventLeft:
 		a.mu.Lock()
 		if !a.recording && !a.setupMode && len(a.channels) > 0 {
-			a.player.Stop()
+			a.clipMenuOpen = false
 			a.selected = (a.selected - 1 + len(a.channels)) % len(a.channels)
 			delete(a.clipSelection, a.channels[a.selected].queueKey())
 		}
@@ -429,11 +451,27 @@ func (a *App) HandleEvent(ev display.Event) bool {
 	case display.EventRight:
 		a.mu.Lock()
 		if !a.recording && !a.setupMode && len(a.channels) > 0 {
-			a.player.Stop()
+			a.clipMenuOpen = false
 			a.selected = (a.selected + 1) % len(a.channels)
 			delete(a.clipSelection, a.channels[a.selected].queueKey())
 		}
 		a.mu.Unlock()
+
+	case display.EventUp:
+		a.mu.Lock()
+		inSetup := a.setupMode
+		a.mu.Unlock()
+		if !inSetup {
+			a.navigateClipMenu(-1)
+		}
+
+	case display.EventDown:
+		a.mu.Lock()
+		inSetup := a.setupMode
+		a.mu.Unlock()
+		if !inSetup {
+			a.navigateClipMenu(1)
+		}
 
 	case display.EventClipPrev:
 		a.mu.Lock()
@@ -482,8 +520,39 @@ func (a *App) HandleEvent(ev display.Event) bool {
 		if a.mock && len(a.channels) > 0 {
 			a.simulateIncoming()
 		}
+
+	case display.EventBackground:
+		a.mu.Lock()
+		if a.recording {
+			a.mu.Unlock()
+			return false
+		}
+		a.backgroundRequested = true
+		if a.mesh != nil && a.mesh.Netplay() != nil {
+			if st := a.mesh.Netplay().Status(); st.Active && st.PeerPubHex != "" {
+				a.backgroundNetplayPeer = st.PeerPubHex
+			}
+		}
+		a.mu.Unlock()
+		return true
 	}
 	return false
+}
+
+// BackgroundRequested reports whether the user asked to return to the OS/games while
+// keeping QuestCall running in the background (--daemon).
+func (a *App) BackgroundRequested() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.backgroundRequested
+}
+
+// BackgroundNetplayPeer returns the active Netplay peer public key captured when
+// switching to background mode, if any.
+func (a *App) BackgroundNetplayPeer() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.backgroundNetplayPeer
 }
 
 func (a *App) startRecording() {
@@ -492,8 +561,12 @@ func (a *App) startRecording() {
 		a.mu.Unlock()
 		return
 	}
+	a.clipMenuOpen = false
+	a.playingQueueKey = 0
+	a.playingMsgID = 0
 	a.player.Stop()
 	if err := a.rec.Start(a.store.OutboxDir()); err != nil {
+		fmt.Fprintf(os.Stderr, "[app] startRecording failed: %v\n", err)
 		a.setToastLocked("MIC ERROR", 2500*time.Millisecond)
 		a.mu.Unlock()
 		return
@@ -521,6 +594,7 @@ func (a *App) stopRecording() {
 
 	filePath, durMs, err := a.rec.Stop()
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "[app] stopRecording failed: %v\n", err)
 		a.setToast("RECORD ERROR", 2500*time.Millisecond)
 		return
 	}
@@ -634,6 +708,54 @@ func (a *App) selectedClipForContact(qKey int64) (relay.InboxMessage, int, int, 
 	return clips[idx], idx + 1, len(clips), true
 }
 
+func (a *App) navigateClipMenu(delta int) {
+	a.mu.Lock()
+	if a.recording || len(a.channels) == 0 {
+		a.mu.Unlock()
+		return
+	}
+	ch := a.channels[a.selected]
+	wasOpen := a.clipMenuOpen
+	a.mu.Unlock()
+
+	qKey := ch.queueKey()
+	clips := a.store.Clips(qKey)
+	if len(clips) == 0 {
+		a.mu.Lock()
+		a.clipMenuOpen = false
+		a.mu.Unlock()
+		a.setToast("NO MESSAGES YET", 1800*time.Millisecond)
+		return
+	}
+
+	_, curOneBased, _, _ := a.selectedClipForContact(qKey)
+	curIdx := curOneBased - 1
+
+	var nextIdx int
+	nextOpen := true
+	if !wasOpen {
+		if delta > 0 && curIdx+1 < len(clips) {
+			nextIdx = curIdx + 1
+		} else {
+			nextIdx = curIdx
+		}
+	} else {
+		nextIdx = curIdx + delta
+		if nextIdx < 0 {
+			nextIdx = 0
+		} else if nextIdx >= len(clips) {
+			nextOpen = false
+		}
+	}
+
+	a.mu.Lock()
+	a.clipMenuOpen = nextOpen
+	if nextOpen {
+		a.clipSelection[qKey] = clips[nextIdx].MessageID
+	}
+	a.mu.Unlock()
+}
+
 func (a *App) stepSelectedClip(delta int) {
 	a.mu.Lock()
 	if a.recording || len(a.channels) == 0 {
@@ -641,6 +763,7 @@ func (a *App) stepSelectedClip(delta int) {
 		return
 	}
 	ch := a.channels[a.selected]
+	menuOpen := a.clipMenuOpen
 	a.mu.Unlock()
 
 	qKey := ch.queueKey()
@@ -660,18 +783,8 @@ func (a *App) stepSelectedClip(delta int) {
 	playing := a.player.IsPlaying()
 	a.mu.Unlock()
 
-	if playing {
-		if !a.mock {
-			if _, err := os.Stat(chosen.FilePath); err != nil {
-				a.setToast("AUDIO FILE MISSING", 2000*time.Millisecond)
-				return
-			}
-		}
-		a.player.Stop()
-		_ = a.store.MarkMessageRead(qKey, chosen.MessageID)
-		_ = a.player.Play(chosen.FilePath, chosen.DurationSec, func() {
-			a.markDirty()
-		})
+	if menuOpen {
+		return
 	}
 	statusTag := ""
 	if chosen.Unread && !playing {
@@ -690,19 +803,48 @@ func (a *App) togglePlayback() {
 		a.mu.Unlock()
 		return
 	}
-	if a.player.IsPlaying() {
+	ch := a.channels[a.selected]
+	menuOpen := a.clipMenuOpen
+	playing := a.player.IsPlaying()
+	playingKey := a.playingQueueKey
+	playingID := a.playingMsgID
+	if !menuOpen && playing {
+		a.playingQueueKey = 0
+		a.playingMsgID = 0
 		a.player.Stop()
 		a.mu.Unlock()
 		return
 	}
-	ch := a.channels[a.selected]
 	a.mu.Unlock()
 
 	qKey := ch.queueKey()
-	msg, _, _, ok := a.selectedClipForContact(qKey)
-	if !ok {
-		a.setToast("NO MESSAGES YET", 1800*time.Millisecond)
-		return
+	var msg relay.InboxMessage
+	var hasUnread bool
+	if menuOpen {
+		var ok bool
+		msg, _, _, ok = a.selectedClipForContact(qKey)
+		if !ok {
+			a.setToast("NO MESSAGES YET", 1800*time.Millisecond)
+			return
+		}
+		if playing && playingKey == qKey && playingID == msg.MessageID {
+			a.mu.Lock()
+			a.playingQueueKey = 0
+			a.playingMsgID = 0
+			a.player.Stop()
+			a.mu.Unlock()
+			return
+		}
+	} else {
+		msg, hasUnread = a.store.OldestUnread(qKey)
+		if !hasUnread {
+			var ok bool
+			msg, _, _, ok = a.selectedClipForContact(qKey)
+			if !ok {
+				a.setToast("NO MESSAGES YET", 1800*time.Millisecond)
+				return
+			}
+		}
 	}
 	if !a.mock {
 		if _, err := os.Stat(msg.FilePath); err != nil {
@@ -711,13 +853,47 @@ func (a *App) togglePlayback() {
 		}
 	}
 
+	a.mu.Lock()
+	if menuOpen || hasUnread {
+		a.clipSelection[qKey] = msg.MessageID
+	}
+	a.playingQueueKey = qKey
+	a.playingMsgID = msg.MessageID
+	a.mu.Unlock()
+
 	_ = a.store.MarkMessageRead(qKey, msg.MessageID)
+	playedKey, playedID := qKey, msg.MessageID
 	err := a.player.Play(msg.FilePath, msg.DurationSec, func() {
+		a.mu.Lock()
+		if a.playingQueueKey == playedKey && a.playingMsgID == playedID {
+			a.playingQueueKey = 0
+			a.playingMsgID = 0
+		}
+		a.mu.Unlock()
 		a.markDirty()
 	})
 	if err != nil {
+		a.mu.Lock()
+		if a.playingQueueKey == playedKey && a.playingMsgID == playedID {
+			a.playingQueueKey = 0
+			a.playingMsgID = 0
+		}
+		a.mu.Unlock()
 		a.setToast("PLAYBACK ERROR", 2200*time.Millisecond)
 	}
+}
+
+func (a *App) notifyIncomingVoice() {
+	if a.player == nil {
+		return
+	}
+	a.mu.Lock()
+	recording := a.recording
+	a.mu.Unlock()
+	if recording || a.player.IsPlaying() {
+		return
+	}
+	a.player.PlayChime()
 }
 
 func (a *App) toggleNetplay() {
@@ -726,6 +902,7 @@ func (a *App) toggleNetplay() {
 		a.mu.Unlock()
 		return
 	}
+	a.clipMenuOpen = false
 	ch := a.channels[a.selected]
 	mNode := a.mesh
 	netPort := a.cfg.NetplayPort
@@ -820,6 +997,7 @@ func (a *App) simulateIncoming() {
 		ReceivedAt:  time.Now(),
 		Unread:      true,
 	})
+	a.notifyIncomingVoice()
 	if ch.isGroup {
 		a.setToast(fmt.Sprintf("GROUP: %s", strings.ToUpper(senderName)), 2500*time.Millisecond)
 	} else {
@@ -841,13 +1019,18 @@ func (a *App) shutdownMedia() {
 	a.mu.Lock()
 	rec := a.recording
 	a.recording = false
+	a.clipMenuOpen = false
+	a.playingQueueKey = 0
+	a.playingMsgID = 0
 	mNode := a.mesh
 	srv := a.setupSrv
 	a.mu.Unlock()
-	if rec {
+	if rec && a.rec != nil {
 		_, _, _ = a.rec.Stop()
 	}
-	a.player.Stop()
+	if a.player != nil {
+		a.player.Stop()
+	}
 	if srv != nil && srv.IsRunning() {
 		_ = srv.Close()
 	}
@@ -862,6 +1045,12 @@ func (a *App) BuildViewState() ui.ViewState {
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
+
+	isPlaying := a.player != nil && a.player.IsPlaying()
+	var selClips []relay.InboxMessage
+	selClipIdx := 0
+	var selChName string
+	var selQKey int64
 
 	cviews := make([]ui.ContactView, len(a.channels))
 	for i, ch := range a.channels {
@@ -882,6 +1071,12 @@ func (a *App) BuildViewState() ui.ViewState {
 				}
 			}
 			clipSender = clips[clipIdx-1].Sender
+		}
+		if i == a.selected {
+			selClips = clips
+			selClipIdx = clipIdx
+			selChName = c.Name
+			selQKey = qKey
 		}
 		hasMsg := clipTotal > 0
 		pres := ""
@@ -911,6 +1106,31 @@ func (a *App) BuildViewState() ui.ViewState {
 		}
 	}
 
+	clipMenuOpen := a.clipMenuOpen && !a.setupMode && !a.recording && len(selClips) > 0
+	if len(selClips) == 0 {
+		a.clipMenuOpen = false
+	}
+	var clipMenuItems []ui.ClipView
+	clipMenuSelected := 0
+	if clipMenuOpen {
+		if selClipIdx > 0 {
+			clipMenuSelected = selClipIdx - 1
+		}
+		clipMenuItems = make([]ui.ClipView, len(selClips))
+		for idx, cl := range selClips {
+			clipMenuItems[idx] = ui.ClipView{
+				MessageID:   cl.MessageID,
+				Index:       idx + 1,
+				Total:       len(selClips),
+				Sender:      cl.Sender,
+				DurationSec: cl.DurationSec,
+				ReceivedAt:  cl.ReceivedAt,
+				Unread:      cl.Unread,
+				Playing:     isPlaying && a.playingQueueKey == selQKey && a.playingMsgID == cl.MessageID,
+			}
+		}
+	}
+
 	queued := 0
 	if !a.mock {
 		queued = a.store.PendingCount()
@@ -934,7 +1154,18 @@ func (a *App) BuildViewState() ui.ViewState {
 		npAddr = fmt.Sprintf("127.0.0.1:%d", a.cfg.NetplayPort)
 	}
 
-	bands, peaks := a.rec.Equalizer(ui.WaveformBars)
+	var recLevel float32
+	var recElapsed time.Duration
+	var bands, peaks []float32
+	if a.rec != nil {
+		recLevel = a.rec.Level()
+		recElapsed = a.rec.Elapsed()
+		bands, peaks = a.rec.Equalizer(ui.WaveformBars)
+	}
+	var playProg float32
+	if a.player != nil {
+		playProg = a.player.Progress()
+	}
 	return ui.ViewState{
 		Width:            a.width,
 		Height:           a.height,
@@ -942,12 +1173,12 @@ func (a *App) BuildViewState() ui.ViewState {
 		Contacts:         cviews,
 		Selected:         a.selected,
 		Recording:        a.recording,
-		Playing:          a.player.IsPlaying(),
-		RecLevel:         a.rec.Level(),
+		Playing:          isPlaying,
+		RecLevel:         recLevel,
 		RecWaveform:      bands,
 		RecPeaks:         peaks,
-		RecElapsed:       a.rec.Elapsed(),
-		PlayProgress:     a.player.Progress(),
+		RecElapsed:       recElapsed,
+		PlayProgress:     playProg,
 		WiFiOnline:       a.wifiOnline,
 		Syncing:          a.syncing,
 		QueuedCount:      queued,
@@ -963,10 +1194,17 @@ func (a *App) BuildViewState() ui.ViewState {
 		NetplayActive:    npActive,
 		NetplayPeer:      npPeer,
 		NetplayAddr:      npAddr,
+		ClipMenuOpen:     clipMenuOpen,
+		ClipMenuTitle:    selChName,
+		ClipMenuItems:    clipMenuItems,
+		ClipMenuSelected: clipMenuSelected,
 	}
 }
 
 func (a *App) presentNow() {
+	if a.daemon || a.backend == nil {
+		return
+	}
 	frame := ui.RenderFrame(a.BuildViewState())
 	_ = a.backend.Present(frame)
 }
@@ -983,6 +1221,9 @@ func (a *App) setToastLocked(msg string, d time.Duration) {
 }
 
 func (a *App) markDirty() {
+	if a.daemon {
+		return
+	}
 	select {
 	case a.dirtyCh <- struct{}{}:
 	default:
@@ -1138,6 +1379,7 @@ func (a *App) processUpdate(ctx context.Context, u relay.Update) {
 	if err := tg.DownloadFile(ctx, voice.FileID, dest); err != nil {
 		return
 	}
+	alreadyCached := a.store.HasMessage(chatID, u.Message.MessageID)
 	_ = a.store.AddIncoming(relay.InboxMessage{
 		MessageID:   u.Message.MessageID,
 		ChatID:      chatID,
@@ -1147,6 +1389,9 @@ func (a *App) processUpdate(ctx context.Context, u relay.Update) {
 		ReceivedAt:  time.Now().UTC(),
 		Unread:      true,
 	})
+	if !alreadyCached {
+		a.notifyIncomingVoice()
+	}
 	a.setToast("NEW VOICE MESSAGE!", 2500*time.Millisecond)
 	a.markDirty()
 }

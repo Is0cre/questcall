@@ -326,6 +326,33 @@ func (s *Store) Latest(chatID int64) (InboxMessage, bool) {
 	return list[len(list)-1], true
 }
 
+// OldestUnread returns the earliest received clip for chatID that still has Unread == true (FIFO order).
+func (s *Store) OldestUnread(chatID int64) (InboxMessage, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, msg := range s.inbox[chatID] {
+		if msg.Unread {
+			return msg, true
+		}
+	}
+	return InboxMessage{}, false
+}
+
+// HasMessage reports whether a clip with messageID is already cached for chatID.
+func (s *Store) HasMessage(chatID, messageID int64) bool {
+	if messageID == 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, msg := range s.inbox[chatID] {
+		if msg.MessageID == messageID {
+			return true
+		}
+	}
+	return false
+}
+
 // MarkMessageRead clears the unread flag on one specific cached clip for chatID.
 func (s *Store) MarkMessageRead(chatID, messageID int64) error {
 	s.mu.Lock()

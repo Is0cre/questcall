@@ -412,10 +412,10 @@ func TestPerContactClipBrowsingAndNonInterruptingIncoming(t *testing.T) {
 		t.Fatalf("incoming clip disrupted playback or counts: playing=%v c0=%+v", vsAfterIncoming.Playing, vsAfterIncoming.Contacts[0])
 	}
 
-	// Switching contact stops playback and shows Contact 1's isolated 1/2 cache.
+	// Switching contact does NOT interrupt active playback and shows Contact 1's isolated 1/2 cache.
 	a.HandleEvent(display.Event{Kind: display.EventRight})
 	vsC1 := a.BuildViewState()
-	if vsC1.Selected != 1 || vsC1.Playing || vsC1.Contacts[1].ClipIndex != 1 || vsC1.Contacts[1].ClipTotal != 2 {
+	if vsC1.Selected != 1 || !vsC1.Playing || vsC1.Contacts[1].ClipIndex != 1 || vsC1.Contacts[1].ClipTotal != 2 {
 		t.Fatalf("unexpected c1 state after switch: sel=%d playing=%v c1=%+v", vsC1.Selected, vsC1.Playing, vsC1.Contacts[1])
 	}
 }
@@ -597,5 +597,377 @@ func TestGroupChannelBoundedCacheFanoutAndRejection(t *testing.T) {
 	})
 	if err == nil || tgHits != 0 {
 		t.Fatalf("expected error without Telegram fallback for group item, err=%v tgHits=%d", err, tgHits)
+	}
+}
+
+func TestPlayOldestUnreadFirstThenSelectedFallback(t *testing.T) {
+	dir := t.TempDir()
+	st, err := relay.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	leoKey := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	samKey := "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	contacts := []config.Contact{
+		{Name: "Daddy", ChatID: 4242, AvatarPath: "preset:knight"},
+		{Name: "Leo", PublicKey: leoKey, AvatarPath: "preset:robot"},
+		{Name: "Sam", PublicKey: samKey, AvatarPath: "preset:fox"},
+	}
+
+	cKey := contacts[0].QueueKey()
+	for i := 1; i <= 3; i++ {
+		if err := st.AddIncoming(relay.InboxMessage{
+			MessageID:   int64(i),
+			ChatID:      cKey,
+			Sender:      "Daddy",
+			FilePath:    filepath.Join(st.InboxDir(), time.Now().Format("150405.000000000")+".wav"),
+			DurationSec: 5,
+			ReceivedAt:  time.Now().Add(time.Duration(i) * time.Second),
+			Unread:      true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = dir
+	cfg.GroupChatEnabled = true
+	cfg.GroupMembers = []string{leoKey, samKey}
+
+	be := display.NewHeadlessBackend()
+	defer be.Close()
+	a := New(cfg, contacts, st, nil, be, true)
+
+	// Browse to another clip before pressing B -> B must still pick oldest unread clip (ID 1 = ClipIndex 3/3).
+	a.HandleEvent(display.Event{Kind: display.EventClipNext})
+	if got := a.BuildViewState().Contacts[0].ClipIndex; got != 2 {
+		t.Fatalf("after ClipNext before B expected ClipIndex=2, got %d", got)
+	}
+
+	wantOrder := []struct {
+		clipIdx    int
+		unreadLeft int
+		readCount  int
+	}{
+		{clipIdx: 3, unreadLeft: 2, readCount: 1}, // clip ID 1 (oldest)
+		{clipIdx: 2, unreadLeft: 1, readCount: 2}, // clip ID 2
+		{clipIdx: 1, unreadLeft: 0, readCount: 3}, // clip ID 3 (newest)
+	}
+	for step, want := range wantOrder {
+		a.HandleEvent(display.Event{Kind: display.EventPlay})
+		vs := a.BuildViewState()
+		if !vs.Playing || vs.Contacts[0].ClipIndex != want.clipIdx || vs.Contacts[0].Unread != want.unreadLeft {
+			t.Fatalf("FIFO step %d: playing=%v ClipIndex=%d Unread=%d, want playing=true ClipIndex=%d Unread=%d",
+				step+1, vs.Playing, vs.Contacts[0].ClipIndex, vs.Contacts[0].Unread, want.clipIdx, want.unreadLeft)
+		}
+		// Verify only clips up to this point are marked read.
+		clips := st.Clips(cKey) // newest-first: [0]=ID 3, [1]=ID 2, [2]=ID 1
+		gotRead := 0
+		for _, cl := range clips {
+			if !cl.Unread {
+				gotRead++
+			}
+		}
+		if gotRead != want.readCount {
+			t.Fatalf("FIFO step %d: gotRead=%d, want %d", step+1, gotRead, want.readCount)
+		}
+		// Stop playback before next B press.
+		a.HandleEvent(display.Event{Kind: display.EventPlay})
+	}
+
+	// All unread exhausted: B plays currently selected clip (latest 1/3) and respects LB/RB manual selection.
+	a.HandleEvent(display.Event{Kind: display.EventPlay})
+	if vs := a.BuildViewState(); !vs.Playing || vs.Contacts[0].ClipIndex != 1 {
+		t.Fatalf("after all read, expected B to play latest ClipIndex=1, got playing=%v idx=%d", vs.Playing, vs.Contacts[0].ClipIndex)
+	}
+	a.HandleEvent(display.Event{Kind: display.EventPlay}) // stop
+
+	a.HandleEvent(display.Event{Kind: display.EventClipNext}) // select 2/3
+	a.HandleEvent(display.Event{Kind: display.EventPlay})     // play selected 2/3
+	if vs := a.BuildViewState(); !vs.Playing || vs.Contacts[0].ClipIndex != 2 {
+		t.Fatalf("after LB/RB browse to 2/3, expected B to play ClipIndex=2, got playing=%v idx=%d", vs.Playing, vs.Contacts[0].ClipIndex)
+	}
+	a.HandleEvent(display.Event{Kind: display.EventPlay}) // stop
+
+	// Deliver 3 unread clips into GROUP channel (Leo -> Sam -> Leo) and verify B plays them in FIFO order.
+	for _, sender := range []string{leoKey, samKey, leoKey} {
+		a.OnMeshVoice(mesh.IncomingVoice{
+			SenderPubHex: sender,
+			FilePath:     filepath.Join(st.InboxDir(), "grp.wav"),
+			DurationSec:  4,
+			ReceivedAt:   time.Now(),
+			IsGroup:      true,
+		})
+		time.Sleep(time.Millisecond)
+	}
+	a.HandleEvent(display.Event{Kind: display.EventRight}) // 1
+	a.HandleEvent(display.Event{Kind: display.EventRight}) // 2
+	a.HandleEvent(display.Event{Kind: display.EventRight}) // 3 (GROUP)
+
+	groupWant := []struct {
+		idx    int
+		sender string
+		unread int
+	}{
+		{idx: 3, sender: "Leo", unread: 2},
+		{idx: 2, sender: "Sam", unread: 1},
+		{idx: 1, sender: "Leo", unread: 0},
+	}
+	for i, gw := range groupWant {
+		a.HandleEvent(display.Event{Kind: display.EventPlay})
+		vs := a.BuildViewState()
+		gv := vs.Contacts[3]
+		if !vs.Playing || gv.ClipIndex != gw.idx || gv.ClipSender != gw.sender || gv.Unread != gw.unread {
+			t.Fatalf("GROUP FIFO step %d: playing=%v ClipIndex=%d sender=%q unread=%d, want idx=%d sender=%q unread=%d",
+				i+1, vs.Playing, gv.ClipIndex, gv.ClipSender, gv.Unread, gw.idx, gw.sender, gw.unread)
+		}
+		a.HandleEvent(display.Event{Kind: display.EventPlay}) // stop
+	}
+}
+
+func TestIncomingVoiceChimeNonInterrupting(t *testing.T) {
+	dir := t.TempDir()
+	st, err := relay.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	leoKey := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	contacts := []config.Contact{
+		{Name: "Leo", PublicKey: leoKey, AvatarPath: "preset:robot"},
+	}
+	cfg := config.DefaultConfig()
+	cfg.DataDir = dir
+
+	be := display.NewHeadlessBackend()
+	defer be.Close()
+	a := New(cfg, contacts, st, nil, be, true)
+
+	// 1. Incoming clip while idle triggers notification chime.
+	a.OnMeshVoice(mesh.IncomingVoice{
+		SenderPubHex: leoKey,
+		FilePath:     filepath.Join(st.InboxDir(), "in-1.wav"),
+		DurationSec:  4,
+		ReceivedAt:   time.Now(),
+	})
+	if got := a.player.ChimeCount(); got != 1 {
+		t.Fatalf("after idle incoming voice ChimeCount = %d, want 1", got)
+	}
+
+	// 2. While playing back a clip, new incoming voice must NOT interrupt playback or fire chime.
+	a.HandleEvent(display.Event{Kind: display.EventPlay})
+	if !a.BuildViewState().Playing {
+		t.Fatal("expected playback to be active")
+	}
+	a.OnMeshVoice(mesh.IncomingVoice{
+		SenderPubHex: leoKey,
+		FilePath:     filepath.Join(st.InboxDir(), "in-2.wav"),
+		DurationSec:  4,
+		ReceivedAt:   time.Now(),
+	})
+	if !a.BuildViewState().Playing || a.player.ChimeCount() != 1 {
+		t.Fatalf("incoming voice during playback broke playing=%v or ChimeCount=%d (want 1)",
+			a.BuildViewState().Playing, a.player.ChimeCount())
+	}
+	a.HandleEvent(display.Event{Kind: display.EventPlay}) // stop playback
+
+	// 3. While recording, new incoming voice must NOT fire chime.
+	a.HandleEvent(display.Event{Kind: display.EventTalkDown})
+	a.OnMeshVoice(mesh.IncomingVoice{
+		SenderPubHex: leoKey,
+		FilePath:     filepath.Join(st.InboxDir(), "in-3.wav"),
+		DurationSec:  4,
+		ReceivedAt:   time.Now(),
+	})
+	if !a.BuildViewState().Recording || a.player.ChimeCount() != 1 {
+		t.Fatalf("incoming voice during recording broke recording=%v or ChimeCount=%d (want 1)",
+			a.BuildViewState().Recording, a.player.ChimeCount())
+	}
+	a.HandleEvent(display.Event{Kind: display.EventTalkUp})
+}
+
+func TestBackgroundEventSignalsDaemonHandoff(t *testing.T) {
+	dir := t.TempDir()
+	st, err := relay.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.DataDir = dir
+	contacts := config.MockContacts()
+
+	be := display.NewHeadlessBackend()
+	defer be.Close()
+	a := New(cfg, contacts, st, nil, be, true)
+
+	// EventBackground is ignored while actively recording.
+	a.HandleEvent(display.Event{Kind: display.EventTalkDown})
+	if quit := a.HandleEvent(display.Event{Kind: display.EventBackground}); quit {
+		t.Fatal("expected EventBackground to be ignored while recording")
+	}
+	if a.BackgroundRequested() {
+		t.Fatal("expected BackgroundRequested=false while recording")
+	}
+	a.HandleEvent(display.Event{Kind: display.EventTalkUp})
+
+	// EventQuit exits without requesting daemon handoff.
+	if quit := a.HandleEvent(display.Event{Kind: display.EventQuit}); !quit {
+		t.Fatal("expected EventQuit to exit")
+	}
+	if a.BackgroundRequested() {
+		t.Fatal("expected BackgroundRequested=false after EventQuit")
+	}
+
+	// EventBackground requests exit + daemon handoff.
+	if quit := a.HandleEvent(display.Event{Kind: display.EventBackground}); !quit {
+		t.Fatal("expected EventBackground to trigger exit to background")
+	}
+	if !a.BackgroundRequested() {
+		t.Fatal("expected BackgroundRequested=true after EventBackground")
+	}
+}
+
+func TestDPadClipMenuNavigationPlaybackAndNoConflicts(t *testing.T) {
+	dir := t.TempDir()
+	st, err := relay.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	leoKey := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	samKey := "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	contacts := []config.Contact{
+		{Name: "Daddy", ChatID: 4242, AvatarPath: "preset:knight"},
+		{Name: "Leo", PublicKey: leoKey, AvatarPath: "preset:robot"},
+		{Name: "Sam", PublicKey: samKey, AvatarPath: "preset:fox"},
+	}
+
+	// Add 4 clips to Daddy (IDs 1..4; newest-first: ID 4 is index 0, ID 1 is index 3).
+	cKey := contacts[0].QueueKey()
+	for i := 1; i <= 4; i++ {
+		if err := st.AddIncoming(relay.InboxMessage{
+			MessageID:   int64(i),
+			ChatID:      cKey,
+			Sender:      "Daddy",
+			FilePath:    filepath.Join(st.InboxDir(), time.Now().Format("150405.000000000")+".wav"),
+			DurationSec: 4,
+			ReceivedAt:  time.Now().Add(time.Duration(i) * time.Minute),
+			Unread:      i >= 3, // ID 3 & 4 unread, ID 1 & 2 already read
+		}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = dir
+	cfg.RecordMinMs = 5
+	cfg.GroupChatEnabled = true
+	cfg.GroupMembers = []string{leoKey, samKey}
+
+	be := display.NewHeadlessBackend()
+	defer be.Close()
+	a := New(cfg, contacts, st, nil, be, true)
+
+	// 1. Initial idle state: clip menu closed, pointing at latest (ClipIndex=1).
+	vs := a.BuildViewState()
+	if vs.ClipMenuOpen || vs.Contacts[0].ClipIndex != 1 {
+		t.Fatalf("unexpected initial state: menuOpen=%v clipIdx=%d", vs.ClipMenuOpen, vs.Contacts[0].ClipIndex)
+	}
+
+	// 2. Press UP -> opens clip menu on selected clip 0 (1/4), populates metadata.
+	a.HandleEvent(display.Event{Kind: display.EventUp})
+	vs = a.BuildViewState()
+	if !vs.ClipMenuOpen || vs.ClipMenuSelected != 0 || len(vs.ClipMenuItems) != 4 || vs.ClipMenuTitle != "Daddy" {
+		t.Fatalf("after UP: open=%v sel=%d len=%d title=%q", vs.ClipMenuOpen, vs.ClipMenuSelected, len(vs.ClipMenuItems), vs.ClipMenuTitle)
+	}
+	if !vs.ClipMenuItems[0].Unread || vs.ClipMenuItems[2].Unread || vs.ClipMenuItems[0].ReceivedAt.IsZero() {
+		t.Fatalf("unexpected clip menu metadata: %+v", vs.ClipMenuItems)
+	}
+
+	// 3. Scroll UP/DOWN through clips.
+	a.HandleEvent(display.Event{Kind: display.EventDown}) // 1
+	a.HandleEvent(display.Event{Kind: display.EventDown}) // 2 (ID 2, already read)
+	a.HandleEvent(display.Event{Kind: display.EventDown}) // 3
+	a.HandleEvent(display.Event{Kind: display.EventUp})   // 2
+	vs = a.BuildViewState()
+	if !vs.ClipMenuOpen || vs.ClipMenuSelected != 2 || vs.Contacts[0].ClipIndex != 3 {
+		t.Fatalf("after menu scrolling expected sel=2 (ClipIndex 3), got open=%v sel=%d idx=%d",
+			vs.ClipMenuOpen, vs.ClipMenuSelected, vs.Contacts[0].ClipIndex)
+	}
+
+	// Move cursor onto unread index 1 (ID 3) and press B -> plays exact highlighted clip ID 3, clearing only its NEW badge.
+	a.HandleEvent(display.Event{Kind: display.EventUp}) // 1 (ID 3, unread)
+	a.HandleEvent(display.Event{Kind: display.EventPlay})
+	vs = a.BuildViewState()
+	if !vs.Playing || !vs.ClipMenuItems[1].Playing || vs.ClipMenuItems[1].Unread || !vs.ClipMenuItems[0].Unread {
+		t.Fatalf("expected highlighted clip[1] playing & marked read while clip[0] stays unread: playing=%v items=%+v",
+			vs.Playing, vs.ClipMenuItems)
+	}
+
+	// 4. Scrolling inside menu and exiting past bottom must NOT interrupt active playback.
+	a.HandleEvent(display.Event{Kind: display.EventDown}) // 2
+	a.HandleEvent(display.Event{Kind: display.EventDown}) // 3
+	vs = a.BuildViewState()
+	if !vs.Playing || !vs.ClipMenuOpen || vs.ClipMenuSelected != 3 {
+		t.Fatalf("scrolling interrupted playback or menu: playing=%v open=%v sel=%d", vs.Playing, vs.ClipMenuOpen, vs.ClipMenuSelected)
+	}
+	a.HandleEvent(display.Event{Kind: display.EventDown}) // past end -> closes menu cleanly
+	vs = a.BuildViewState()
+	if vs.ClipMenuOpen || !vs.Playing {
+		t.Fatalf("exiting menu at bottom: expected open=false playing=true, got open=%v playing=%v", vs.ClipMenuOpen, vs.Playing)
+	}
+
+	// 5. Switching to GROUP channel via EventRight keeps playback running and lets D-pad browse group senders.
+	for _, sender := range []string{leoKey, samKey, leoKey} {
+		a.OnMeshVoice(mesh.IncomingVoice{
+			SenderPubHex: sender,
+			FilePath:     filepath.Join(st.InboxDir(), "grp.wav"),
+			DurationSec:  3,
+			ReceivedAt:   time.Now(),
+			IsGroup:      true,
+		})
+		time.Sleep(time.Millisecond)
+	}
+	a.HandleEvent(display.Event{Kind: display.EventRight}) // 1 (Leo)
+	a.HandleEvent(display.Event{Kind: display.EventRight}) // 2 (Sam)
+	a.HandleEvent(display.Event{Kind: display.EventRight}) // 3 (GROUP)
+	if !a.BuildViewState().Playing {
+		t.Fatal("switching channels interrupted active playback")
+	}
+
+	a.HandleEvent(display.Event{Kind: display.EventUp}) // open GROUP menu on newest (index 0 = Leo)
+	vs = a.BuildViewState()
+	if !vs.ClipMenuOpen || vs.ClipMenuTitle != "GROUP" || len(vs.ClipMenuItems) != 3 || vs.ClipMenuItems[0].Sender != "Leo" || vs.ClipMenuItems[1].Sender != "Sam" {
+		t.Fatalf("unexpected GROUP menu state: open=%v title=%q items=%+v", vs.ClipMenuOpen, vs.ClipMenuTitle, vs.ClipMenuItems)
+	}
+
+	// 6. Holding A (push-to-talk) while menu is open closes menu cleanly and records without conflict.
+	a.HandleEvent(display.Event{Kind: display.EventTalkDown})
+	vs = a.BuildViewState()
+	if vs.ClipMenuOpen || !vs.Recording {
+		t.Fatalf("HOLD A while clip menu open: expected open=false recording=true, got open=%v rec=%v", vs.ClipMenuOpen, vs.Recording)
+	}
+	time.Sleep(15 * time.Millisecond)
+	a.HandleEvent(display.Event{Kind: display.EventTalkUp})
+
+	// 7. Pressing Y (Netplay) on a handheld peer while clip menu is open closes menu and activates Netplay.
+	a.HandleEvent(display.Event{Kind: display.EventLeft}) // back to Sam (handheld)
+	// Deliver one clip to Sam so his clip menu can open.
+	a.OnMeshVoice(mesh.IncomingVoice{
+		SenderPubHex: samKey,
+		FilePath:     filepath.Join(st.InboxDir(), "sam.wav"),
+		DurationSec:  2,
+		ReceivedAt:   time.Now(),
+	})
+	a.HandleEvent(display.Event{Kind: display.EventUp})
+	if !a.BuildViewState().ClipMenuOpen {
+		t.Fatal("expected Sam clip menu to open")
+	}
+	a.HandleEvent(display.Event{Kind: display.EventPlayTogether})
+	vs = a.BuildViewState()
+	if vs.ClipMenuOpen || !vs.NetplayActive {
+		t.Fatalf("Y (Netplay) while clip menu open: expected open=false netplay=true, got open=%v netplay=%v", vs.ClipMenuOpen, vs.NetplayActive)
 	}
 }

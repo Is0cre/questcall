@@ -1,7 +1,7 @@
 # QuestCall
 
 > **Zero-config peer-to-peer walkie-talkie, encrypted Yggdrasil mesh, RetroArch Netplay tunnel, and Telegram relay for Linux gaming handhelds.**
-> Website: [questcall.online](https://questcall.online) · Release `v0.2.0` · PortMaster Ready-to-Run (`aarch64`, `CGO_ENABLED=0`)
+> Website: [questcall.online](https://questcall.online) · Release `v0.3.0` · PortMaster Ready-to-Run (`aarch64`, `CGO_ENABLED=0`)
 
 ![QuestCall](portmaster/screenshot.png)
 
@@ -10,7 +10,7 @@ QuestCall turns Linux retro handhelds into a kid-friendly push-to-talk communica
 ## Key Features
 
 - **Zero-Config P2P Voice Messaging:** Embedded [Yggdrasil](https://yggdrasil-network.github.io/) (`0200::/7` IPv6) node with persistent Ed25519 identity (`device_key.json`), end-to-end encrypted chunked voice delivery, and instant `LAN` / `MESH` presence badges.
-- **Per-Contact Bounded Voice Cache (10 Clips):** Keeps up to the latest 10 received voice clips per contact with automatic FIFO eviction and file cleanup, **`LB` / `RB`** clip browsing (`CLIP X/Y`), and non-interrupting playback when new messages arrive.
+- **Per-Contact Bounded Voice Cache (10 Clips):** Keeps up to the latest 10 received voice clips per contact with automatic FIFO eviction and file cleanup, D-pad **`UP` / `DOWN`** menu-style clip scrolling (with **`LB` / `RB`** as optional quick shortcuts), and non-interrupting playback when switching contacts or receiving new messages.
 - **Admin Opt-In Group Voice Channel (`group_chat_enabled`):** Off by default; configurable in Admin Setup (`/api/config`) to fan out `GROUP` voice clips directly over encrypted Yggdrasil to selected paired handhelds (no central server, strict Ed25519 allowlisting on receive, and a dedicated 10-clip group cache showing sender names).
 - **Automatic Local Wi-Fi Discovery:** UDP multicast/broadcast LAN peering (`239.255.77.77:55436`) discovers nearby handhelds on the same Wi-Fi automatically and supports 4-digit PIN pairing.
 - **RetroArch Netplay Tunnel (`127.0.0.1:55435`):** Press **`Y`** on any online handheld friend to spin up a local TCP + UDP encrypted tunnel over the mesh so two devices can connect in RetroArch Netplay without port forwarding or router configuration.
@@ -52,12 +52,64 @@ QuestCall compiles statically (`CGO_ENABLED=0`) for `linux/arm64` (`aarch64`) an
 | Button | Action |
 | :--- | :--- |
 | **D-Pad Left / Right** | Select contact or `GROUP` channel |
-| **LB / RB** | Browse last 10 cached voice clips for active contact / `GROUP` |
+| **D-Pad Up / Down** | Open & scroll cached voice clip menu (last 10 clips; `LB` / `RB` optional shortcut) |
 | **Hold A** | Record & send push-to-talk voice message (live PCM equalizer) |
-| **Press B** | Play selected / latest incoming voice message |
+| **Press B** | Play highlighted menu clip, or oldest unread (then selected) incoming clip |
 | **Press Y** | Toggle RetroArch Netplay tunnel (`127.0.0.1:55435`) for selected peer |
 | **Press SELECT** | Toggle QR **Admin Setup** overlay |
-| **SELECT + START** | Quit QuestCall |
+| **Press START** | Go back to games & keep QuestCall running in the background (`--daemon` with incoming message chimes) |
+| **SELECT + START** | Quit QuestCall completely |
+
+## Headless Background Daemon (`--daemon`)
+
+Run QuestCall with `--daemon` to keep Yggdrasil mesh peering, incoming voice/group message caching, and the RetroArch Netplay tunnel (`127.0.0.1:55435`) active while playing games or when the handheld UI is closed—without opening a Wayland/SDL2/framebuffer window or claiming `evdev` gamepad devices.
+
+```bash
+# Host / relay mode (receives P2P voice notes & forwards incoming RetroArch Netplay to 127.0.0.1:55435)
+questcall --daemon \
+  --config /storage/.config/questcall/config.json \
+  --contacts /storage/.config/questcall/contacts.json \
+  --data-dir /storage/.config/questcall/data
+
+# Optional: pre-bind client-side RetroArch Netplay listener (127.0.0.1:55435) to a paired peer
+questcall --daemon --netplay-peer "Alex" \
+  --config /storage/.config/questcall/config.json \
+  --contacts /storage/.config/questcall/contacts.json \
+  --data-dir /storage/.config/questcall/data
+```
+
+- **Seamless Background Switching (`START`):** Pressing **`START`** in the QuestCall UI returns to EmulationStation/ROCKNIX and automatically launches a detached `--daemon` (`<data-dir>/daemon.log`) that continues listening for P2P/Telegram voice messages with an audible notification chime. Re-opening QuestCall from **Ports** automatically hands the `--data-dir` lock back to the foreground UI.
+- **Single-Instance Data Lock (`questcall.lock`):** Both the foreground UI and `--daemon` acquire an exclusive lock inside `--data-dir` (`0700` directory, `0600` lock and state files) so two processes never corrupt `inbox.json` or `config.json`.
+- **Graceful Shutdown:** Sending `SIGINT` or `SIGTERM` cleanly stops background workers, shuts down the Yggdrasil node and Netplay tunnel, and releases `questcall.lock`.
+
+### Sample `systemd` Unit (ROCKNIX / Embedded Linux)
+
+Save to `/storage/.config/system.d/questcall.service` on ROCKNIX (or `/etc/systemd/system/questcall.service` on standard Linux):
+
+```ini
+[Unit]
+Description=QuestCall Headless Yggdrasil Mesh & Netplay Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/storage/roms/ports/questcall/questcall --daemon --config /storage/roms/ports/questcall/conf/config.json --contacts /storage/roms/ports/questcall/conf/contacts.json --data-dir /storage/roms/ports/questcall/data
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable and start the service:
+
+```bash
+systemctl daemon-reload
+systemctl enable --now questcall.service
+```
 
 ## Building from Source
 

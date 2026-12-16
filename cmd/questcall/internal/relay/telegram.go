@@ -334,12 +334,17 @@ func (c *Client) DownloadFile(ctx context.Context, fileID, destPath string) erro
 		return fmt.Errorf("download file http %d", dlResp.StatusCode)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
 		return err
 	}
 	tmpPath := destPath + ".tmp"
-	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
+		return err
+	}
+	if err := out.Chmod(0o600); err != nil {
+		out.Close()
+		os.Remove(tmpPath)
 		return err
 	}
 	if _, err := io.Copy(out, dlResp.Body); err != nil {

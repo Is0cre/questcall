@@ -31,7 +31,7 @@ cp -f "${PM_DIR}/cover.png" "${STAGE_DIR}/questcall/cover.png"
 cp -f "${PM_DIR}/screenshot.png" "${STAGE_DIR}/questcall/screenshot.png"
 
 cat >"${STAGE_DIR}/questcall/README.txt" <<'EOF'
-QuestCall v0.2.0 (questcall.online) - PortMaster Ready-to-Run (aarch64)
+QuestCall v0.3.0 (questcall.online) - PortMaster Ready-to-Run (aarch64)
 =========================================================================
 1. Copy QuestCall.sh and the questcall/ directory into your Ports folder
    (or install questcall-portmaster-rtr.zip directly with PortMaster).
@@ -45,12 +45,13 @@ QuestCall v0.2.0 (questcall.online) - PortMaster Ready-to-Run (aarch64)
 
 Controls:
   D-Pad Left/Right : Select contact or GROUP channel
-  LB / RB          : Browse cached voice clips (last 10 per contact)
+  D-Pad Up/Down    : Open & scroll voice clip menu (last 10 clips; LB/RB shortcut)
   Hold A           : Talk (P2P voice over Yggdrasil, Telegram fallback for 1-to-1)
-  Press B          : Play selected / latest incoming voice message
+  Press B          : Play highlighted clip, or oldest unread (then selected) message
   Press Y          : Activate RetroArch Netplay tunnel (127.0.0.1:55435)
   Press Select     : Open / close QR Admin Setup screen
-  Select + Start   : Quit
+  Press Start      : Go back to games & keep QuestCall running in background (with chime)
+  Select + Start   : Quit completely
 EOF
 
 rm -f "${OUT_ZIP}"

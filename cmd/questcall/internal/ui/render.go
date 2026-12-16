@@ -36,6 +36,18 @@ type ContactView struct {
 	ClipSender string
 }
 
+// ClipView represents one cached incoming voice clip shown in the D-pad clip menu.
+type ClipView struct {
+	MessageID   int64
+	Index       int
+	Total       int
+	Sender      string
+	DurationSec int
+	ReceivedAt  time.Time
+	Unread      bool
+	Playing     bool
+}
+
 // ViewState holds all immutable state needed to render one frame (1280x720, 640x480, etc.).
 type ViewState struct {
 	Width            int
@@ -65,6 +77,10 @@ type ViewState struct {
 	NetplayActive    bool
 	NetplayPeer      string
 	NetplayAddr      string
+	ClipMenuOpen     bool
+	ClipMenuTitle    string
+	ClipMenuItems    []ClipView
+	ClipMenuSelected int
 }
 
 type layoutMetrics struct {
@@ -170,7 +186,10 @@ func RenderFrame(st ViewState) *image.RGBA {
 		copy(img.Pix, bg.Pix)
 	}
 
-	drawTopRightStatusPill(img, m, st)
+	statusLeftX := drawTopRightStatusPill(img, m, st)
+	if !st.SetupMode {
+		drawTopRightUnreadPill(img, m, st, statusLeftX)
+	}
 
 	if st.SetupMode {
 		drawSetupOverlay(img, m, st)
@@ -179,6 +198,11 @@ func RenderFrame(st ViewState) *image.RGBA {
 
 	if st.NetplayActive {
 		drawNetplayBanner(img, m, st)
+	}
+
+	clipMenuVisible := !st.Recording && st.ClipMenuOpen && len(st.ClipMenuItems) > 0
+	if clipMenuVisible {
+		drawClipMenuOverlay(img, m, st)
 	}
 
 	if st.Toast != "" {
@@ -192,6 +216,9 @@ func RenderFrame(st ViewState) *image.RGBA {
 		if st.NetplayActive {
 			ty -= 46
 		}
+		if clipMenuVisible {
+			ty = 14
+		}
 		drawTranslucentRoundedRect(img, (w-pw)/2, ty, pw, 30, 14, color.RGBA{0x0A, 0x0F, 0x1E, 0xD4}, color.RGBA{0x2D, 0xD4, 0xBF, 0x90})
 		DrawTextCentered(img, w/2, ty+8, toastScale, colTextPrimary, st.Toast)
 	}
@@ -200,7 +227,7 @@ func RenderFrame(st ViewState) *image.RGBA {
 	return img
 }
 
-func drawTopRightStatusPill(img *image.RGBA, m layoutMetrics, st ViewState) {
+func drawTopRightStatusPill(img *image.RGBA, m layoutMetrics, st ViewState) int {
 	dotCol := colRed
 	if st.WiFiOnline {
 		if st.Syncing {
@@ -246,6 +273,43 @@ func drawTopRightStatusPill(img *image.RGBA, m layoutMetrics, st ViewState) {
 		}
 		DrawText(img, px+pillH-2, py+(pillH-8*scale)/2, scale, txtCol, label)
 	}
+	return px
+}
+
+func drawTopRightUnreadPill(img *image.RGBA, m layoutMetrics, st ViewState, statusLeftX int) {
+	totalUnread := 0
+	for _, c := range st.Contacts {
+		if c.Unread > 0 {
+			totalUnread += c.Unread
+		}
+	}
+	if totalUnread <= 0 {
+		return
+	}
+
+	label := fmt.Sprintf("NEW %d", totalUnread)
+	if totalUnread > 99 {
+		label = "NEW 99+"
+	}
+
+	pillH := 30
+	scale := 2
+	gap := 10
+	dotR := 5
+	if m.compact {
+		pillH = 24
+		scale = 1
+		gap = 8
+		dotR = 4
+	}
+	lw, _ := MeasureText(scale, label)
+	pillW := pillH + lw + 10
+	px := statusLeftX - gap - pillW
+	py := 14
+
+	drawFilledRoundedPill(img, px, py, pillW, pillH, colCoral)
+	drawFilledCircle(img, px+pillH/2, py+pillH/2, dotR, colTextPrimary)
+	DrawText(img, px+pillH-2, py+(pillH-8*scale)/2, scale, color.RGBA{0x0B, 0x11, 0x20, 0xFF}, label)
 }
 
 func drawNetplayBanner(img *image.RGBA, m layoutMetrics, st ViewState) {
@@ -376,25 +440,190 @@ func drawBottomStrip(img *image.RGBA, m layoutMetrics, st ViewState) {
 	case st.Playing:
 		drawPlayingStrip(img, m, st.Contacts[sel], st.PlayProgress, st.Tick)
 	default:
-		drawContactCards(img, m, st.Contacts, sel)
-		hint := "< > SELECT  A: TALK  B: PLAY  SEL: SETUP"
-		if st.Contacts[sel].ClipTotal > 1 {
-			hint = "< > SEL  A: TALK  B: PLAY  LB/RB: CLIP  SEL: SETUP"
-		}
+		drawContactCards(img, m, st.Contacts, sel, st.ClipMenuOpen && len(st.ClipMenuItems) > 0)
+		hint := "< > SEL  UP/DN: CLIPS  A: TALK  B: PLAY  START: BACK"
 		if st.Contacts[sel].IsHandheld && (st.Contacts[sel].Presence == "LAN" || st.Contacts[sel].Presence == "MESH") {
-			hint = "< > SEL  A: TALK  B: PLAY  Y: NETPLAY  SEL: SETUP"
-			if st.Contacts[sel].ClipTotal > 1 {
-				hint = "< > SEL  A:TALK  B:PLAY  LB/RB:CLIP  Y:NET  SEL:QR"
-			}
+			hint = "< > SEL  UP/DN:CLIPS  A:TALK  B:PLAY  Y:NET  START:BACK"
 		}
-		if m.compact && len(hint) > 48 {
-			hint = "< > SEL  A:TALK  B:PLAY  LB/RB:CLIP  SEL:QR"
+		if m.compact && len(hint) > 64 {
+			hint = "< > SEL  UP/DN:CLIPS  A:TALK  B:PLAY  START:BACK"
 		}
 		DrawTextCentered(img, m.w/2, m.h-18, m.hintScale, color.RGBA{0x94, 0xA3, 0xB8, 0xFF}, hint)
 	}
 }
 
-func drawContactCards(img *image.RGBA, m layoutMetrics, contacts []ContactView, sel int) {
+func drawClipMenuOverlay(img *image.RGBA, m layoutMetrics, st ViewState) {
+	items := st.ClipMenuItems
+	if len(items) == 0 {
+		return
+	}
+	selIdx := st.ClipMenuSelected
+	if selIdx < 0 {
+		selIdx = 0
+	} else if selIdx >= len(items) {
+		selIdx = len(items) - 1
+	}
+
+	maxRows := 6
+	panelW := 760
+	headerH := 40
+	rowH := 46
+	rowGap := 6
+	footerH := 26
+	textScale := 2
+	metaScale := 2
+	newH, playH := 16, 16
+	padX := 12
+	if m.compact {
+		maxRows = 5
+		panelW = m.w - 36
+		headerH = 30
+		rowH = 34
+		rowGap = 4
+		footerH = 22
+		textScale = 1
+		metaScale = 1
+		newH, playH = 14, 14
+		padX = 8
+	}
+
+	start := 0
+	end := len(items)
+	if len(items) > maxRows {
+		start = selIdx - maxRows/2
+		if start < 0 {
+			start = 0
+		}
+		end = start + maxRows
+		if end > len(items) {
+			end = len(items)
+			start = end - maxRows
+		}
+	}
+	visible := items[start:end]
+
+	rowAreaH := len(visible)*rowH + (len(visible)-1)*rowGap
+	panelH := headerH + rowAreaH + footerH + 8
+	px := (m.w - panelW) / 2
+	py := (m.stripTop - m.fadeH) - panelH - 10
+	minY := 52
+	if m.compact {
+		minY = 42
+	}
+	if py < minY {
+		py = minY
+	}
+
+	drawTranslucentRoundedRect(img, px, py, panelW, panelH, 16, color.RGBA{0x09, 0x11, 0x22, 0xEE}, colTeal)
+
+	titleBase := strings.ToUpper(truncateRunes(strings.TrimSpace(st.ClipMenuTitle), 12))
+	if titleBase == "" {
+		titleBase = "VOICE"
+	}
+	title := fmt.Sprintf("%s CLIPS", titleBase)
+	DrawText(img, px+padX+4, py+10, textScale, colTeal, title)
+
+	rightHdr := fmt.Sprintf("%d/%d", selIdx+1, len(items))
+	if start > 0 && end < len(items) {
+		rightHdr = "MORE UP/DN " + rightHdr
+	} else if start > 0 {
+		rightHdr = "MORE UP " + rightHdr
+	} else if end < len(items) {
+		rightHdr = "MORE DN " + rightHdr
+	}
+	rwHdr, _ := MeasureText(metaScale, rightHdr)
+	DrawText(img, px+panelW-padX-4-rwHdr, py+10, metaScale, colAmber, rightHdr)
+
+	rowsTop := py + headerH
+	rowX := px + padX
+	rowW := panelW - 2*padX
+
+	for i, item := range visible {
+		absIdx := start + i
+		ry := rowsTop + i*(rowH+rowGap)
+		isCur := absIdx == selIdx
+
+		rowBg := color.RGBA{0x12, 0x1C, 0x33, 0xCC}
+		rowBorder := color.RGBA{0xFF, 0xFF, 0xFF, 0x20}
+		labelCol := colTextMuted
+		if isCur {
+			rowBg = color.RGBA{0x1F, 0x2F, 0x52, 0xF2}
+			rowBorder = colAmber
+			labelCol = colTextPrimary
+		} else if item.Unread {
+			rowBg = color.RGBA{0x28, 0x15, 0x26, 0xDC}
+			rowBorder = colCoral
+			labelCol = colTextPrimary
+		}
+		drawTranslucentRoundedRect(img, rowX, ry, rowW, rowH, 10, rowBg, rowBorder)
+
+		cursor := " "
+		if isCur {
+			cursor = ">"
+		}
+		DrawText(img, rowX+8, ry+(rowH-8*textScale)/2, textScale, colAmber, cursor)
+
+		idxNum := item.Index
+		if idxNum <= 0 {
+			idxNum = absIdx + 1
+		}
+		sender := strings.ToUpper(strings.TrimSpace(item.Sender))
+		var rowLabel string
+		if sender != "" {
+			maxSender := 10
+			if m.compact {
+				maxSender = 9
+			}
+			rowLabel = fmt.Sprintf("#%d %s", idxNum, truncateRunes(sender, maxSender))
+		} else {
+			rowLabel = fmt.Sprintf("CLIP #%d", idxNum)
+		}
+		curW, _ := MeasureText(textScale, "> ")
+		DrawText(img, rowX+8+curW, ry+(rowH-8*textScale)/2, textScale, labelCol, rowLabel)
+
+		// Right-aligned timestamp, duration, and status pills (NEW / PLAY).
+		rightX := rowX + rowW - 10
+		tsText := formatClipTimestamp(item.ReceivedAt, time.Now())
+		tsW, _ := MeasureText(metaScale, tsText)
+		rightX -= tsW
+		DrawText(img, rightX, ry+(rowH-8*metaScale)/2, metaScale, colTextMuted, tsText)
+
+		if item.DurationSec > 0 {
+			durText := fmt.Sprintf("%dS", item.DurationSec)
+			durW, _ := MeasureText(metaScale, durText)
+			rightX -= 10 + durW
+			DrawText(img, rightX, ry+(rowH-8*metaScale)/2, metaScale, colTeal, durText)
+		}
+
+		if item.Playing {
+			pw := 42
+			rightX -= 10 + pw
+			drawPill(img, rightX, ry+(rowH-playH)/2, pw, playH, colGreen, color.RGBA{0x07, 0x16, 0x0C, 0xFF}, "PLAY", 1)
+		}
+		if item.Unread {
+			nw := 34
+			rightX -= 8 + nw
+			drawPill(img, rightX, ry+(rowH-newH)/2, nw, newH, colCoral, color.RGBA{0x0B, 0x11, 0x20, 0xFF}, "NEW", 1)
+		}
+	}
+
+	footerText := "UP/DN: SCROLL  B: PLAY  DOWN AT END: CLOSE"
+	DrawTextCentered(img, m.w/2, py+panelH-footerH+6, 1, color.RGBA{0x94, 0xA3, 0xB8, 0xFF}, footerText)
+}
+
+func formatClipTimestamp(t, now time.Time) string {
+	if t.IsZero() {
+		return "--:--"
+	}
+	lt := t.Local()
+	ln := now.Local()
+	if lt.Year() == ln.Year() && lt.YearDay() == ln.YearDay() {
+		return lt.Format("15:04")
+	}
+	return lt.Format("01/02 15:04")
+}
+
+func drawContactCards(img *image.RGBA, m layoutMetrics, contacts []ContactView, sel int, hideClipBadge bool) {
 	maxVisible := m.maxVisible
 	start := 0
 	end := len(contacts)
@@ -438,6 +667,10 @@ func drawContactCards(img *image.RGBA, m layoutMetrics, contacts []ContactView, 
 			bg = color.RGBA{0x1D, 0x2A, 0x4A, 0xDC}
 			border = colAmber
 			nameCol = colTextPrimary
+		} else if c.Unread > 0 {
+			bg = color.RGBA{0x2B, 0x16, 0x26, 0xCC}
+			border = colCoral
+			nameCol = colTextPrimary
 		}
 
 		drawTranslucentRoundedRect(img, cx, y0, cardW, cardH, 16, bg, border)
@@ -476,14 +709,29 @@ func drawContactCards(img *image.RGBA, m layoutMetrics, contacts []ContactView, 
 			if c.Unread > 9 {
 				badge = "9+"
 			}
-			bw, _ := MeasureText(m.bodyScale, badge)
-			pw := bw + 14
-			if pw < 24 {
-				pw = 24
+			countScale := m.bodyScale
+			pillH := 22
+			dotR := 4
+			newH := 15
+			if m.compact {
+				countScale = 1
+				pillH = 16
+				dotR = 3
+				newH = 14
 			}
-			bx := avatarCenterX + m.avatarSize/2 - 12
-			by := avatarCenterY - m.avatarSize/2 - 2
-			drawPill(img, bx, by, pw, 22, colCoral, color.RGBA{0x0B, 0x11, 0x20, 0xFF}, badge, m.bodyScale)
+			bw, _ := MeasureText(countScale, badge)
+			pw := pillH + bw + 4
+			bx := cx + cardW - 6 - pw
+			by := y0 + 6
+			drawFilledRoundedPill(img, bx, by, pw, pillH, colCoral)
+			drawFilledCircle(img, bx+pillH/2, by+pillH/2, dotR, colTextPrimary)
+			DrawText(img, bx+pillH-2, by+(pillH-8*countScale)/2, countScale, color.RGBA{0x0B, 0x11, 0x20, 0xFF}, badge)
+
+			nwTmp, _ := MeasureText(1, "NEW")
+			nw := nwTmp + 10
+			nx := cx + cardW - 6 - nw
+			ny := by + pillH + 4
+			drawPill(img, nx, ny, nw, newH, colAmber, color.RGBA{0x0B, 0x11, 0x20, 0xFF}, "NEW", 1)
 		}
 
 		name := strings.ToUpper(truncateRunes(c.Name, 9))
@@ -493,7 +741,7 @@ func drawContactCards(img *image.RGBA, m layoutMetrics, contacts []ContactView, 
 		}
 		DrawTextCentered(img, avatarCenterX, nameY, m.bodyScale, nameCol, name)
 
-		if isSel && c.ClipTotal > 0 {
+		if isSel && c.ClipTotal > 0 && !hideClipBadge {
 			idx := c.ClipIndex
 			if idx <= 0 {
 				idx = 1
@@ -705,7 +953,7 @@ func inRoundedRect(px, py, w, h, r int) bool {
 	return true
 }
 
-func drawPill(img *image.RGBA, x, y, w, h int, bg, fg color.RGBA, text string, scale int) {
+func drawFilledRoundedPill(img *image.RGBA, x, y, w, h int, bg color.RGBA) {
 	r := h / 2
 	for py := 0; py < h; py++ {
 		for px := 0; px < w; px++ {
@@ -714,6 +962,10 @@ func drawPill(img *image.RGBA, x, y, w, h int, bg, fg color.RGBA, text string, s
 			}
 		}
 	}
+}
+
+func drawPill(img *image.RGBA, x, y, w, h int, bg, fg color.RGBA, text string, scale int) {
+	drawFilledRoundedPill(img, x, y, w, h, bg)
 	tw, th := MeasureText(scale, text)
 	DrawText(img, x+(w-tw)/2, y+(h-th)/2, scale, fg, text)
 }

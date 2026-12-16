@@ -20,7 +20,7 @@
       </div>
       <div class="hud-right">
         <button id="soundToggle" class="hud-btn" type="button" aria-pressed="false" title="Toggle 8-bit menu chimes (Shortcut: M)">[SOUND: OFF]</button>
-        <span class="cart-tag">v0.2.0 · aarch64</span>
+        <span class="cart-tag">v0.3.0 · aarch64</span>
       </div>
     </header>
 
@@ -94,7 +94,7 @@
                   <a class="menu-item active" role="menuitem" data-index="0" href="#download">
                     <span class="cursor" aria-hidden="true">[▶]</span>
                     <span class="label">DOWNLOAD FOR PORTMASTER</span>
-                    <span class="meta">v0.2.0 RTR</span>
+                    <span class="meta">v0.3.0 RTR</span>
                   </a>
                   <a class="menu-item" role="menuitem" data-index="1" href="#setup">
                     <span class="cursor" aria-hidden="true">[ ]</span>
@@ -192,9 +192,9 @@
               <div class="rpg-dialog">
                 <h3>STEP 3 · PUSH-TO-TALK &amp; NETPLAY</h3>
                 <ul>
-                  <li>Uncluttered HUD keeps upper artwork clear while showing avatars, unread badges, and live <code>LAN</code> / <code>MESH</code> presence.</li>
+                  <li>High-visibility <code>NEW</code> unread badges, top-bar unread pill, and non-interrupting arrival chimes work in both the UI and headless <code>--daemon</code> background mode.</li>
                   <li>Hold <strong>A</strong> for live PCM equalizer push-to-talk over the end-to-end encrypted Yggdrasil mesh (strictly allowlisted by Ed25519 key), or use optional Telegram cloud fallback.</li>
-                  <li>Press <strong>B</strong> to play incoming voice notes or <strong>Y</strong> to open a local RetroArch Netplay tunnel.</li>
+                  <li>Use D-pad <strong>UP / DOWN</strong> to scroll cached clips, press <strong>B</strong> for oldest-unread-first playback, press <strong>Y</strong> for RetroArch Netplay, or tap <strong>START</strong> to return to games while QuestCall stays live in the background.</li>
                 </ul>
               </div>
             </div>
@@ -235,12 +235,14 @@
         </div>
 
         <div class="controls-grid">
-          <div class="ctrl-item"><kbd>D-PAD ◀ ▶</kbd><span>Select Contact</span></div>
+          <div class="ctrl-item"><kbd>D-PAD ◀ ▶</kbd><span>Select Contact / GROUP</span></div>
+          <div class="ctrl-item"><kbd>D-PAD ▲ ▼</kbd><span>Scroll Voice Clip Menu</span></div>
           <div class="ctrl-item"><kbd>HOLD A</kbd><span>Push-to-Talk Voice</span></div>
-          <div class="ctrl-item"><kbd>PRESS B</kbd><span>Play Latest Voice Clip</span></div>
+          <div class="ctrl-item"><kbd>PRESS B</kbd><span>Play Oldest Unread / Selected</span></div>
           <div class="ctrl-item"><kbd>PRESS Y</kbd><span>Toggle Netplay Tunnel</span></div>
           <div class="ctrl-item"><kbd>SELECT</kbd><span>Open / Close QR Admin Setup</span></div>
-          <div class="ctrl-item"><kbd>SEL + START</kbd><span>Exit QuestCall</span></div>
+          <div class="ctrl-item"><kbd>START</kbd><span>Go Back &amp; Keep Running (Daemon)</span></div>
+          <div class="ctrl-item"><kbd>SEL + START</kbd><span>Exit QuestCall Completely</span></div>
         </div>
       </section>
 
@@ -288,8 +290,8 @@
           </div>
           <p>Drop-in <strong>Ready-to-Run</strong> PortMaster archive for <code>aarch64</code> handhelds (3.9 MB static Go binary, zero external runtime dependencies).</p>
           <div class="cta-stack">
-            <a class="rpg-btn primary" href="https://github.com/Is0cre/questcall/releases/download/v0.2.0/questcall-portmaster-rtr.zip">
-              ▶ DOWNLOAD questcall-portmaster-rtr.zip (v0.2.0)
+            <a class="rpg-btn primary" href="https://github.com/Is0cre/questcall/releases/download/v0.3.0/questcall-portmaster-rtr.zip">
+              ▶ DOWNLOAD questcall-portmaster-rtr.zip (v0.3.0)
             </a>
             <div class="link-row">
               <a class="rpg-btn" href="https://github.com/Is0cre/questcall/releases">ALL RELEASES</a>

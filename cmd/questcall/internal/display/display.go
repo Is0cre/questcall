@@ -16,6 +16,8 @@ const (
 	EventNone EventKind = iota
 	EventLeft
 	EventRight
+	EventUp
+	EventDown
 	EventTalkDown
 	EventTalkUp
 	EventPlay
@@ -24,6 +26,7 @@ const (
 	EventPlayTogether
 	EventSetup
 	EventMockIncoming
+	EventBackground
 	EventQuit
 )
 

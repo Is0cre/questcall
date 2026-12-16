@@ -11,9 +11,175 @@ import (
 )
 
 func TestSwedishGlyphsPresent(t *testing.T) {
-	for _, r := range []rune{'Å', 'Ä', 'Ö', 'å', 'ä', 'ö'} {
+	for _, r := range []rune{'Å', 'Ä', 'Ö', 'å', 'ä', 'ö', '●', '•'} {
 		if !HasGlyph(r) {
 			t.Fatalf("missing glyph for %q", r)
+		}
+	}
+}
+
+func TestUnreadBadgesAndTopBarIndicator(t *testing.T) {
+	avMom := LoadOrGenerateAvatar("Mom", "preset:fox", AvatarSize)
+	avGrp := LoadOrGenerateAvatar("GROUP", "preset:group", AvatarSize)
+
+	for _, res := range [][2]int{{1280, 720}, {640, 480}} {
+		w, h := res[0], res[1]
+		m := computeLayout(w, h)
+
+		bg1 := image.NewRGBA(image.Rect(0, 0, w, h))
+		bg2 := image.NewRGBA(image.Rect(0, 0, w, h))
+
+		readContacts := []ContactView{
+			{Name: "Mom", ChatID: 1, Avatar: avMom, Unread: 0},
+			{Name: "GROUP", ChatID: -100, IsGroup: true, GroupCount: 2, Avatar: avGrp, Unread: 0},
+		}
+		unreadContacts := []ContactView{
+			{Name: "Mom", ChatID: 1, Avatar: avMom, Unread: 0},
+			{Name: "GROUP", ChatID: -100, IsGroup: true, GroupCount: 2, Avatar: avGrp, Unread: 3},
+		}
+
+		// Selected contact is Mom (0 unread); GROUP has 3 unread.
+		base := RenderFrame(ViewState{Width: w, Height: h, Background: bg1, Contacts: readContacts, Selected: 0, WiFiOnline: true})
+		withUnread := RenderFrame(ViewState{Width: w, Height: h, Background: bg2, Contacts: unreadContacts, Selected: 0, WiFiOnline: true})
+
+		// Top-right unread pill must be visible in top bar left of the Wi-Fi dot pill (even though Selected=0 has Unread=0).
+		topDiffs := 0
+		for y := 14; y < 46; y++ {
+			for x := w - 260; x < w-48; x++ {
+				if base.RGBAAt(x, y) != withUnread.RGBAAt(x, y) {
+					topDiffs++
+				}
+			}
+		}
+		if topDiffs < 200 {
+			t.Fatalf("%dx%d expected visible top-bar unread pill diffs, got %d", w, h, topDiffs)
+		}
+
+		// Card 1 (GROUP) bottom strip region must show visible NEW + count badge diffs.
+		cardDiffs := 0
+		for y := m.stripTop; y < h; y++ {
+			for x := w / 2; x < w; x++ {
+				if base.RGBAAt(x, y) != withUnread.RGBAAt(x, y) {
+					cardDiffs++
+				}
+			}
+		}
+		if cardDiffs < 300 {
+			t.Fatalf("%dx%d expected visible GROUP unread card badge diffs, got %d", w, h, cardDiffs)
+		}
+	}
+}
+
+func TestClipMenuOverlayRenderingAndScroll(t *testing.T) {
+	avDaddy := LoadOrGenerateAvatar("Daddy", "preset:knight", AvatarSize)
+	avGrp := LoadOrGenerateAvatar("GROUP", "preset:group", AvatarSize)
+	contacts := []ContactView{
+		{Name: "Daddy", ChatID: 1, Avatar: avDaddy, Unread: 2, HasMessage: true, ClipIndex: 1, ClipTotal: 8},
+		{Name: "GROUP", ChatID: -100, IsGroup: true, GroupCount: 2, Avatar: avGrp, Unread: 1, HasMessage: true, ClipIndex: 1, ClipTotal: 2},
+	}
+
+	now := time.Now()
+	items := make([]ClipView, 8)
+	for i := range items {
+		sender := "Leo"
+		if i%2 == 1 {
+			sender = "Sam"
+		}
+		items[i] = ClipView{
+			MessageID:   int64(100 - i),
+			Index:       i + 1,
+			Total:       len(items),
+			Sender:      sender,
+			DurationSec: 3 + i,
+			ReceivedAt:  now.Add(-time.Duration(i) * 15 * time.Minute),
+			Unread:      i < 2,
+			Playing:     i == 6,
+		}
+	}
+
+	for _, res := range [][2]int{{1280, 720}, {640, 480}} {
+		w, h := res[0], res[1]
+		m := computeLayout(w, h)
+		bg0 := image.NewRGBA(image.Rect(0, 0, w, h))
+		bg1 := image.NewRGBA(image.Rect(0, 0, w, h))
+		bg2 := image.NewRGBA(image.Rect(0, 0, w, h))
+
+		idle := RenderFrame(ViewState{
+			Width:      w,
+			Height:     h,
+			Background: bg0,
+			Contacts:   contacts,
+			Selected:   0,
+			WiFiOnline: true,
+		})
+		menuTop := RenderFrame(ViewState{
+			Width:            w,
+			Height:           h,
+			Background:       bg1,
+			Contacts:         contacts,
+			Selected:         0,
+			WiFiOnline:       true,
+			ClipMenuOpen:     true,
+			ClipMenuTitle:    "GROUP",
+			ClipMenuItems:    items,
+			ClipMenuSelected: 0,
+		})
+		menuScrolled := RenderFrame(ViewState{
+			Width:            w,
+			Height:           h,
+			Background:       bg2,
+			Contacts:         contacts,
+			Selected:         0,
+			WiFiOnline:       true,
+			Playing:          true,
+			PlayProgress:     0.4,
+			ClipMenuOpen:     true,
+			ClipMenuTitle:    "GROUP",
+			ClipMenuItems:    items,
+			ClipMenuSelected: 6,
+		})
+
+		if menuTop.Bounds() != image.Rect(0, 0, w, h) || menuScrolled.Bounds() != image.Rect(0, 0, w, h) {
+			t.Fatalf("%dx%d unexpected menu bounds", w, h)
+		}
+
+		// Clip menu renders visibly in the upper overlay band (y in [42, stripTop-fadeH]) without clobbering top pills (y < 42).
+		menuDiffs := 0
+		for y := 42; y < m.stripTop-m.fadeH; y++ {
+			for x := 0; x < w; x++ {
+				if idle.RGBAAt(x, y) != menuTop.RGBAAt(x, y) {
+					menuDiffs++
+				}
+			}
+		}
+		if menuDiffs < 8000 {
+			t.Fatalf("%dx%d expected visible clip menu overlay diffs, got %d", w, h, menuDiffs)
+		}
+
+		// Scrolling from row 0 -> row 6 visibly shifts the selection cursor and scroll window.
+		scrollDiffs := 0
+		for y := 42; y < m.stripTop-m.fadeH; y++ {
+			for x := 0; x < w; x++ {
+				if menuTop.RGBAAt(x, y) != menuScrolled.RGBAAt(x, y) {
+					scrollDiffs++
+				}
+			}
+		}
+		if scrollDiffs < 1000 {
+			t.Fatalf("%dx%d expected scrolled clip menu diffs, got %d", w, h, scrollDiffs)
+		}
+
+		// Top bar status/unread pills (x >= w-260, y in [14, 38]) remain uncorrupted by the menu overlay.
+		topBarDiffs := 0
+		for y := 14; y < 38; y++ {
+			for x := w - 260; x < w; x++ {
+				if idle.RGBAAt(x, y) != menuTop.RGBAAt(x, y) {
+					topBarDiffs++
+				}
+			}
+		}
+		if topBarDiffs != 0 {
+			t.Fatalf("%dx%d expected top-right pills untouched by clip menu, got %d diffs", w, h, topBarDiffs)
 		}
 	}
 }

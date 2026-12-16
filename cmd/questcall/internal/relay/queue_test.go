@@ -249,3 +249,47 @@ func TestPerContactBoundedVoiceCacheFIFOAndCleanup(t *testing.T) {
 		t.Fatalf("unexpected reloaded clip states: first=%+v second=%+v", rA[0], rA[1])
 	}
 }
+
+func TestOldestUnreadFIFOOrder(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const chatID int64 = 777
+	if _, ok := st.OldestUnread(chatID); ok {
+		t.Fatal("expected OldestUnread on empty chat to return false")
+	}
+
+	for _, id := range []int64{10, 20, 30} {
+		if err := st.AddIncoming(InboxMessage{
+			MessageID:   id,
+			ChatID:      chatID,
+			Sender:      "Mom",
+			FilePath:    filepath.Join(st.InboxDir(), fmt.Sprintf("%d.wav", id)),
+			DurationSec: 2,
+			ReceivedAt:  time.Now(),
+			Unread:      true,
+		}); err != nil {
+			t.Fatalf("AddIncoming %d: %v", id, err)
+		}
+	}
+
+	if !st.HasMessage(chatID, 20) || st.HasMessage(chatID, 99) || st.HasMessage(chatID, 0) {
+		t.Fatal("unexpected HasMessage result")
+	}
+
+	for _, wantID := range []int64{10, 20, 30} {
+		got, ok := st.OldestUnread(chatID)
+		if !ok || got.MessageID != wantID {
+			t.Fatalf("OldestUnread = (%d, %v), want (%d, true)", got.MessageID, ok, wantID)
+		}
+		if err := st.MarkMessageRead(chatID, wantID); err != nil {
+			t.Fatalf("MarkMessageRead %d: %v", wantID, err)
+		}
+	}
+
+	if got, ok := st.OldestUnread(chatID); ok {
+		t.Fatalf("expected no remaining unread clips, got %+v", got)
+	}
+}

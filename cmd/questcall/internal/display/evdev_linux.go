@@ -18,20 +18,27 @@ const (
 	evAbs = 0x03
 
 	absX     = 0x00
+	absY     = 0x01
 	absHat0X = 0x10
+	absHat0Y = 0x11
 
 	keyEsc       = 1
+	keyBackspace = 14
 	keyTab       = 15
 	keyQ         = 16
+	keyW         = 17
 	keyY         = 21
 	keyEnter     = 28
 	keyA         = 30
 	keyS         = 31
+	keyH         = 35
 	keyB         = 48
 	keyM         = 50
 	keySpace     = 57
+	keyUp         = 103
 	keyLeft       = 105
 	keyRight      = 106
+	keyDown       = 108
 	keyLeftBrace  = 26
 	keyRightBrace = 27
 	keyPageUp     = 104
@@ -42,11 +49,14 @@ const (
 	btnTL         = 310 // LB shoulder button
 	btnTR         = 311 // RB shoulder button
 	btnSelect     = 314
-	btnStart     = 315
-	btnDpadLeft  = 546
-	btnDpadRight = 547
+	btnStart      = 315
+	btnDpadUp     = 544
+	btnDpadDown   = 545
+	btnDpadLeft   = 546
+	btnDpadRight  = 547
 
 	eviocGAbs0 = 0x80184540
+	eviocGAbs1 = 0x80184541
 )
 
 type absInfo struct {
@@ -96,17 +106,25 @@ func startEvdev(out chan<- Event, swapAB, debugInput bool) *evdevReader {
 }
 
 func (r *evdevReader) readDevice(path string, f *os.File) {
-	var absXInfo absInfo
+	var absXInfo, absYInfo absInfo
 	hasAbsX := false
+	hasAbsY := false
 	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), eviocGAbs0, uintptr(unsafe.Pointer(&absXInfo))); errno == 0 {
 		if absXInfo.maximum > absXInfo.minimum {
 			hasAbsX = true
 		}
 	}
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), eviocGAbs1, uintptr(unsafe.Pointer(&absYInfo))); errno == 0 {
+		if absYInfo.maximum > absYInfo.minimum {
+			hasAbsY = true
+		}
+	}
 
 	var buf [24]byte
 	lastHat := int32(0)
+	lastHatY := int32(0)
 	lastStickDir := 0
+	lastStickYDir := 0
 
 	for {
 		select {
@@ -138,6 +156,13 @@ func (r *evdevReader) readDevice(path string, f *os.File) {
 					r.emit(EventRight)
 				}
 				lastHat = evVal
+			case absHat0Y:
+				if evVal < 0 && lastHatY >= 0 {
+					r.emit(EventUp)
+				} else if evVal > 0 && lastHatY <= 0 {
+					r.emit(EventDown)
+				}
+				lastHatY = evVal
 			case absX:
 				if !hasAbsX {
 					continue
@@ -159,6 +184,27 @@ func (r *evdevReader) readDevice(path string, f *os.File) {
 					r.emit(EventRight)
 				}
 				lastStickDir = dir
+			case absY:
+				if !hasAbsY {
+					continue
+				}
+				mid := (absYInfo.maximum + absYInfo.minimum) / 2
+				span := (absYInfo.maximum - absYInfo.minimum) / 2
+				if span <= 0 {
+					continue
+				}
+				dir := 0
+				if evVal < mid-(span*6)/10 {
+					dir = -1
+				} else if evVal > mid+(span*6)/10 {
+					dir = 1
+				}
+				if dir == -1 && lastStickYDir != -1 {
+					r.emit(EventUp)
+				} else if dir == 1 && lastStickYDir != 1 {
+					r.emit(EventDown)
+				}
+				lastStickYDir = dir
 			}
 		}
 	}
@@ -179,6 +225,14 @@ func (r *evdevReader) handleKey(code uint16, val int32) {
 	case btnDpadRight, keyRight:
 		if val == 1 || val == 2 {
 			r.emit(EventRight)
+		}
+	case btnDpadUp, keyUp, keyW:
+		if val == 1 || val == 2 {
+			r.emit(EventUp)
+		}
+	case btnDpadDown, keyDown, keyS:
+		if val == 1 || val == 2 {
+			r.emit(EventDown)
 		}
 	case talkBtn, keyA, keySpace:
 		if val == 1 {
@@ -202,13 +256,17 @@ func (r *evdevReader) handleKey(code uint16, val int32) {
 		if val == 1 {
 			r.emit(EventPlayTogether)
 		}
-	case keyTab, keyS:
+	case keyTab:
 		if val == 1 {
 			r.emit(EventSetup)
 		}
 	case keyM:
 		if val == 1 {
 			r.emit(EventMockIncoming)
+		}
+	case keyBackspace, keyH:
+		if val == 1 {
+			r.emit(EventBackground)
 		}
 	case keyEsc, keyQ:
 		if val == 1 {
@@ -240,7 +298,7 @@ func (r *evdevReader) handleKey(code uint16, val int32) {
 		}
 	case btnStart:
 		r.mu.Lock()
-		var triggerQuit bool
+		var triggerQuit, triggerBackground bool
 		if val != 0 {
 			r.startHeld = true
 			if r.selectHeld {
@@ -248,6 +306,9 @@ func (r *evdevReader) handleKey(code uint16, val int32) {
 				triggerQuit = true
 			}
 		} else {
+			if r.startHeld && !r.selectCombo {
+				triggerBackground = true
+			}
 			r.startHeld = false
 			if !r.selectHeld {
 				r.selectCombo = false
@@ -256,6 +317,8 @@ func (r *evdevReader) handleKey(code uint16, val int32) {
 		r.mu.Unlock()
 		if triggerQuit {
 			r.emit(EventQuit)
+		} else if triggerBackground {
+			r.emit(EventBackground)
 		}
 	}
 }

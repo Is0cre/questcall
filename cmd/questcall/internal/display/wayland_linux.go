@@ -342,6 +342,14 @@ func (wb *WaylandBackend) handleWaylandKey(key, state uint32) {
 		if state == wlKeyStatePressed {
 			wb.emitEvent(EventRight)
 		}
+	case keyUp, keyW:
+		if state == wlKeyStatePressed {
+			wb.emitEvent(EventUp)
+		}
+	case keyDown, keyS:
+		if state == wlKeyStatePressed {
+			wb.emitEvent(EventDown)
+		}
 	case keyA, keySpace:
 		if state == wlKeyStatePressed && !wb.talkHeld {
 			wb.talkHeld = true
@@ -366,13 +374,17 @@ func (wb *WaylandBackend) handleWaylandKey(key, state uint32) {
 		if state == wlKeyStatePressed {
 			wb.emitEvent(EventPlayTogether)
 		}
-	case keyTab, keyS:
+	case keyTab:
 		if state == wlKeyStatePressed {
 			wb.emitEvent(EventSetup)
 		}
 	case keyM:
 		if state == wlKeyStatePressed {
 			wb.emitEvent(EventMockIncoming)
+		}
+	case keyBackspace, keyH:
+		if state == wlKeyStatePressed {
+			wb.emitEvent(EventBackground)
 		}
 	case keyEsc, keyQ:
 		if state == wlKeyStatePressed {

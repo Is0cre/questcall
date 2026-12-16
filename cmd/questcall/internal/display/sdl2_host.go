@@ -68,12 +68,15 @@ type SDL2Backend struct {
 	tex        *C.SDL_Texture
 	events     chan Event
 
-	mu       sync.Mutex
-	pending  *image.RGBA
-	dirty    bool
-	quit     bool
-	quitOnce sync.Once
-	quitCh   chan struct{}
+	mu        sync.Mutex
+	pending   *image.RGBA
+	dirty     bool
+	quit      bool
+	quitOnce  sync.Once
+	quitCh    chan struct{}
+	backHeld  bool
+	startHeld bool
+	comboHeld bool
 }
 
 // OpenBackend initializes SDL2 on the host desktop at 1280x720.
@@ -167,6 +170,14 @@ func (s *SDL2Backend) handleSDLEvent(ev *C.SDL_Event) {
 			if pressed {
 				s.emit(EventRight)
 			}
+		case C.SDLK_UP, C.SDLK_w:
+			if pressed {
+				s.emit(EventUp)
+			}
+		case C.SDLK_DOWN, C.SDLK_s:
+			if pressed {
+				s.emit(EventDown)
+			}
 		case C.SDLK_a, C.SDLK_SPACE:
 			if pressed {
 				s.emit(EventTalkDown)
@@ -189,13 +200,17 @@ func (s *SDL2Backend) handleSDLEvent(ev *C.SDL_Event) {
 			if pressed {
 				s.emit(EventPlayTogether)
 			}
-		case C.SDLK_TAB, C.SDLK_s:
+		case C.SDLK_TAB:
 			if pressed {
 				s.emit(EventSetup)
 			}
 		case C.SDLK_m:
 			if pressed {
 				s.emit(EventMockIncoming)
+			}
+		case C.SDLK_BACKSPACE, C.SDLK_h:
+			if pressed {
+				s.emit(EventBackground)
 			}
 		case C.SDLK_ESCAPE, C.SDLK_q:
 			if pressed {
@@ -224,6 +239,14 @@ func (s *SDL2Backend) handleSDLEvent(ev *C.SDL_Event) {
 			if pressed {
 				s.emit(EventRight)
 			}
+		case C.SDL_CONTROLLER_BUTTON_DPAD_UP:
+			if pressed {
+				s.emit(EventUp)
+			}
+		case C.SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+			if pressed {
+				s.emit(EventDown)
+			}
 		case talkBtn:
 			if pressed {
 				s.emit(EventTalkDown)
@@ -247,8 +270,52 @@ func (s *SDL2Backend) handleSDLEvent(ev *C.SDL_Event) {
 				s.emit(EventPlayTogether)
 			}
 		case C.SDL_CONTROLLER_BUTTON_BACK:
+			s.mu.Lock()
+			var triggerQuit, triggerSetup bool
 			if pressed {
+				s.backHeld = true
+				if s.startHeld {
+					s.comboHeld = true
+					triggerQuit = true
+				}
+			} else {
+				if s.backHeld && !s.comboHeld {
+					triggerSetup = true
+				}
+				s.backHeld = false
+				if !s.startHeld {
+					s.comboHeld = false
+				}
+			}
+			s.mu.Unlock()
+			if triggerQuit {
+				s.emit(EventQuit)
+			} else if triggerSetup {
 				s.emit(EventSetup)
+			}
+		case C.SDL_CONTROLLER_BUTTON_START:
+			s.mu.Lock()
+			var triggerQuit, triggerBackground bool
+			if pressed {
+				s.startHeld = true
+				if s.backHeld {
+					s.comboHeld = true
+					triggerQuit = true
+				}
+			} else {
+				if s.startHeld && !s.comboHeld {
+					triggerBackground = true
+				}
+				s.startHeld = false
+				if !s.backHeld {
+					s.comboHeld = false
+				}
+			}
+			s.mu.Unlock()
+			if triggerQuit {
+				s.emit(EventQuit)
+			} else if triggerBackground {
+				s.emit(EventBackground)
 			}
 		}
 	}

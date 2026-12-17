@@ -7,6 +7,16 @@
 
 QuestCall turns Linux retro handhelds into a kid-friendly push-to-talk communicator and instant friend-to-friend Netplay bridge—built as a single static Go binary with zero desktop bloat.
 
+## Screenshots (Powkiddy X55 · ROCKNIX)
+
+| Main HUD & Unread Badges | D-Pad Voice Clip Menu |
+| :---: | :---: |
+| ![Main HUD & Unread Badges](docs/assets/screenshot.png) | ![D-Pad Voice Clip Menu](docs/assets/clips-preview.png) |
+| **Push-to-Talk Live Equalizer** | **RetroArch Netplay Tunnel** |
+| ![Push-to-Talk Live Equalizer](docs/assets/talking-preview.png) | ![RetroArch Netplay Tunnel](docs/assets/netplay-preview.png) |
+| **On-Device QR Admin Setup** | |
+| ![On-Device QR Admin Setup](docs/assets/setup-preview.png) | |
+
 ## Key Features
 
 - **Zero-Config P2P Voice Messaging:** Embedded [Yggdrasil](https://yggdrasil-network.github.io/) (`0200::/7` IPv6) node with persistent Ed25519 identity (`device_key.json`), end-to-end encrypted chunked voice delivery, and instant `LAN` / `MESH` presence badges.

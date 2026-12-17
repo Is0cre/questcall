@@ -26,8 +26,8 @@ fi
 command -v get_controls >/dev/null 2>&1 && get_controls
 
 SCRIPT_DIR="$(cd "$(dirname "${0}")" && pwd)"
-if [ -n "${directory:-}" ] && [ -d "${directory}/ports/questcall" ]; then
-  GAMEDIR="${directory}/ports/questcall"
+if [ -n "${directory:-}" ] && [ -d "/${directory#/}/ports/questcall" ]; then
+  GAMEDIR="/${directory#/}/ports/questcall"
 else
   GAMEDIR="${SCRIPT_DIR}/questcall"
 fi
